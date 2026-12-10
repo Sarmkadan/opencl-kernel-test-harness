@@ -1,0 +1,87 @@
+namespace OpenClKernelTestHarness;
+
+/// <summary>
+/// Thrown when a kernel fails to compile. Carries the raw build log and parsed diagnostics.
+/// </summary>
+public sealed class KernelBuildException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="KernelBuildException"/> class.</summary>
+    public KernelBuildException(KernelSpec spec, string buildLog, int errorCode)
+        : base(BuildMessage(spec, buildLog, errorCode, out var diagnostics))
+    {
+        BuildLog = buildLog;
+        ErrorCode = errorCode;
+        Diagnostics = diagnostics;
+    }
+
+    /// <summary>Gets the raw compiler log.</summary>
+    public string BuildLog { get; }
+
+    /// <summary>Gets the OpenCL error code returned by the build.</summary>
+    public int ErrorCode { get; }
+
+    /// <summary>Gets the diagnostics mapped to the user's source.</summary>
+    public IReadOnlyList<CompileDiagnostic> Diagnostics { get; }
+
+    private static string BuildMessage(KernelSpec spec, string log, int code, out IReadOnlyList<CompileDiagnostic> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        diagnostics = BuildLogParser.Parse(log, spec);
+        var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        var header = $"Kernel '{spec.EntryPoint}' failed to build (OpenCL error {code}).";
+        if (errors.Count == 0)
+        {
+            return string.IsNullOrWhiteSpace(log) ? header : header + "\n" + log.Trim();
+        }
+
+        return header + "\n" + string.Join("\n", errors.Select(d => d.Format(spec.SourceName)));
+    }
+}
+
+/// <summary>
+/// Thrown when no usable OpenCL platform or device is present.
+/// </summary>
+public sealed class OpenClUnavailableException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="OpenClUnavailableException"/> class.</summary>
+    public OpenClUnavailableException(string message, Exception? inner = null)
+        : base(message, inner)
+    {
+    }
+}
+
+/// <summary>
+/// Thrown by an OpenCL API call that returned an error code.
+/// </summary>
+public sealed class OpenClException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="OpenClException"/> class.</summary>
+    public OpenClException(string operation, int errorCode)
+        : base($"{operation} failed with OpenCL error {errorCode}.")
+    {
+        Operation = operation;
+        ErrorCode = errorCode;
+    }
+
+    /// <summary>Gets the failing API call.</summary>
+    public string Operation { get; }
+
+    /// <summary>Gets the OpenCL error code.</summary>
+    public int ErrorCode { get; }
+}
+
+/// <summary>
+/// Thrown when a kernel test does not pass: outputs diverge, the kernel fails to build, or a runner fails.
+/// </summary>
+public sealed class KernelTestFailedException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="KernelTestFailedException"/> class.</summary>
+    public KernelTestFailedException(string message, IReadOnlyList<MismatchReport> reports, Exception? inner = null)
+        : base(message, inner)
+    {
+        Reports = reports;
+    }
+
+    /// <summary>Gets the per-buffer comparison reports (empty when the failure happened before comparison).</summary>
+    public IReadOnlyList<MismatchReport> Reports { get; }
+}
