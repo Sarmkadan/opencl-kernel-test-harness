@@ -29,3 +29,5 @@ packages/
 .DS_Store
 Thumbs.db
 
+BenchmarkDotNet.Artifacts/
+.aider*
