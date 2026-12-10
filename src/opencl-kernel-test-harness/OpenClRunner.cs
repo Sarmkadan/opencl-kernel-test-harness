@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Silk.NET.OpenCL;
@@ -46,7 +47,11 @@ public sealed unsafe class OpenClRunner : KernelRunner
     private readonly nint _device;
     private readonly nint _context;
     private readonly nint _queue;
+    private readonly List<GCHandle> _orphanedPins = [];
     private bool _disposed;
+
+    /// <summary><c>CL_COMPLETE</c>: the command has finished executing.</summary>
+    private const int ClComplete = 0;
 
     private OpenClRunner(CL cl, nint device, string platformName, string deviceName, OpenClDeviceKind kind)
     {
@@ -75,6 +80,13 @@ public sealed unsafe class OpenClRunner : KernelRunner
 
     /// <summary>Gets the kind of the selected device.</summary>
     public OpenClDeviceKind DeviceKind { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether a run hit its deadline while the device was still busy. The device context may be
+    /// unusable after such a run, so a faulted runner refuses further runs; dispose it and create a new one. Host arrays
+    /// of the timed-out run stay pinned for the life of the process, because the device may still write into them.
+    /// </summary>
+    public bool IsFaulted { get; private set; }
 
     /// <inheritdoc />
     public override string Description => $"OpenCL {DeviceKind} '{DeviceName}' on '{PlatformName}'";
@@ -139,14 +151,31 @@ public sealed unsafe class OpenClRunner : KernelRunner
     }
 
     /// <inheritdoc />
-    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range)
+    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range) => RunCore(spec, range, CancellationToken.None);
+
+    /// <summary>
+    /// Enqueues the kernel and the output reads without blocking, then polls their event status until they complete.
+    /// The token is polled while the device is busy; if it is cancelled first, <see cref="IsFaulted"/> becomes
+    /// <see langword="true"/> and a <see cref="KernelTestFailedException"/> is thrown.
+    /// </summary>
+    /// <exception cref="KernelTestFailedException">The deadline passed before the kernel finished; the runner is now faulted.</exception>
+    /// <exception cref="InvalidOperationException">The runner is faulted from an earlier timed-out run.</exception>
+    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (IsFaulted)
+        {
+            throw new InvalidOperationException($"{Description} is faulted after a timed-out run and cannot run more kernels; create a new runner.");
+        }
+
+        var started = Stopwatch.GetTimestamp();
         var values = CreateWorkingValues(spec);
         var program = BuildProgram(spec);
         nint kernel = 0;
         var buffers = new nint[spec.Args.Count];
+        var hostPointers = new nint[spec.Args.Count];
         var pins = new List<GCHandle>();
+        var events = new List<nint>();
         try
         {
             int err;
@@ -175,9 +204,10 @@ public sealed unsafe class OpenClRunner : KernelRunner
                 {
                     var handle = GCHandle.Alloc(array, GCHandleType.Pinned);
                     pins.Add(handle);
+                    hostPointers[i] = handle.AddrOfPinnedObject();
                     var bytes = (nuint)System.Buffer.ByteLength(array);
                     var flags = MemFlags.CopyHostPtr | (arg.IsComparedOutput ? MemFlags.ReadWrite : MemFlags.ReadOnly);
-                    buffers[i] = _cl.CreateBuffer(_context, flags, bytes, (void*)handle.AddrOfPinnedObject(), &err);
+                    buffers[i] = _cl.CreateBuffer(_context, flags, bytes, (void*)hostPointers[i], &err);
                     Check(err, "clCreateBuffer");
                     var mem = buffers[i];
                     Check(_cl.SetKernelArg(kernel, (uint)i, (nuint)sizeof(nint), &mem), $"clSetKernelArg({i})");
@@ -201,25 +231,41 @@ public sealed unsafe class OpenClRunner : KernelRunner
                 local[d] = (nuint)range.LocalSize(d);
             }
 
-            Check(_cl.EnqueueNdrangeKernel(_queue, kernel, (uint)dims, null, global, range.Local is null ? null : local, 0, null, null), "clEnqueueNDRangeKernel");
+            nint kernelEvent;
+            Check(_cl.EnqueueNdrangeKernel(_queue, kernel, (uint)dims, null, global, range.Local is null ? null : local, 0, null, &kernelEvent), "clEnqueueNDRangeKernel");
+            events.Add(kernelEvent);
 
             for (var i = 0; i < spec.Args.Count; i++)
             {
                 if (spec.Args[i].IsComparedOutput)
                 {
-                    var array = (Array)values[i];
-                    fixed (byte* dst = &MemoryMarshal.GetArrayDataReference(array))
-                    {
-                        Check(_cl.EnqueueReadBuffer(_queue, buffers[i], true, 0, (nuint)System.Buffer.ByteLength(array), dst, 0, null, null), "clEnqueueReadBuffer");
-                    }
+                    nint readEvent;
+                    var bytes = (nuint)System.Buffer.ByteLength((Array)values[i]);
+                    Check(_cl.EnqueueReadBuffer(_queue, buffers[i], false, 0, bytes, (void*)hostPointers[i], 1, &kernelEvent, &readEvent), "clEnqueueReadBuffer");
+                    events.Add(readEvent);
                 }
             }
 
-            Check(_cl.Finish(_queue), "clFinish");
+            if (!WaitForEvents(events, cancellationToken))
+            {
+                // The device may still write into the pinned arrays, so they must stay pinned for the rest of the process.
+                _orphanedPins.AddRange(pins);
+                pins.Clear();
+                IsFaulted = true;
+                throw new KernelTestFailedException(
+                    FormattableString.Invariant($"{Description} did not finish kernel '{spec.EntryPoint}' before the deadline; gave up after {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms. The runner is faulted and must not be reused."),
+                    []);
+            }
+
             return CollectResult(spec, values);
         }
         finally
         {
+            foreach (var e in events)
+            {
+                _cl.ReleaseEvent(e);
+            }
+
             foreach (var b in buffers)
             {
                 if (b != 0)
@@ -239,6 +285,45 @@ public sealed unsafe class OpenClRunner : KernelRunner
             }
 
             _cl.ReleaseProgram(program);
+        }
+    }
+
+    /// <summary>
+    /// Polls <c>CL_EVENT_COMMAND_EXECUTION_STATUS</c> of every event until all report <c>CL_COMPLETE</c>.
+    /// </summary>
+    /// <returns><see langword="true"/> when all events completed; <see langword="false"/> when the token was cancelled first.</returns>
+    /// <exception cref="OpenClException">An event reported a negative execution status (an OpenCL error).</exception>
+    private bool WaitForEvents(IReadOnlyList<nint> events, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var pending = 0;
+            foreach (var e in events)
+            {
+                int status;
+                Check(_cl.GetEventInfo(e, EventInfo.CommandExecutionStatus, (nuint)sizeof(int), &status, null), "clGetEventInfo");
+                if (status < 0)
+                {
+                    throw new OpenClException("command execution", status);
+                }
+
+                if (status != ClComplete)
+                {
+                    pending++;
+                }
+            }
+
+            if (pending == 0)
+            {
+                return true;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            Thread.Sleep(1);
         }
     }
 

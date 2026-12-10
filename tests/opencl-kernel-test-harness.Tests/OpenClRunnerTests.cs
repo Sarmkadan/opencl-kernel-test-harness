@@ -113,6 +113,34 @@ public class OpenClRunnerTests
         Assert.Contains("CL_KERNEL_WORK_GROUP_SIZE", ex.Message);
     }
 
+    [SkippableFact]
+    public void LongKernel_TimesOutAndFaultsRunner()
+    {
+        using var runner = CreateRunnerOrSkip();
+        // A serial dependency chain of about 4 billion iterations: finite, but far longer than the 100 ms deadline.
+        const string src = """
+            kernel void spin(global uint* o, const uint n)
+            {
+                uint acc = 0;
+                for (uint i = 0; i < n; i++)
+                {
+                    acc = (acc ^ i) * 2654435761u + (acc >> 7);
+                }
+                o[get_global_id(0)] = acc;
+            }
+            """;
+        var spec = new KernelSpec(src, "spin", [BufferArg.Out<uint>(1), ScalarArg.Of(4_000_000_000u)]);
+        var builder = KernelTest.For(src).WithArgs(BufferArg.Out<uint>(1), ScalarArg.Of(4_000_000_000u)).Range(1)
+            .On(runner).Timeout(TimeSpan.FromMilliseconds(100));
+
+        var ex = Assert.Throws<KernelTestFailedException>(() => builder.ShouldMatch((_, args) => args.Buffer<uint>(0)[0] = 0));
+
+        Assert.Contains("did not finish kernel 'spin' before the deadline", ex.Message);
+        Assert.Contains("gave up after", ex.Message);
+        Assert.True(runner.IsFaulted);
+        Assert.Throws<InvalidOperationException>(() => runner.Run(spec, NDRange.Of(1)));
+    }
+
     [Fact]
     public void MissingPlatform_IsReportedWithoutThrowing()
     {

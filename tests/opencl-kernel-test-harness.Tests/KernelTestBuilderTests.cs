@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenClKernelTestHarness;
 
 namespace OpenClKernelTestHarness.Tests;
@@ -88,6 +89,33 @@ public class KernelTestBuilderTests
         Assert.Throws<InvalidOperationException>(() =>
             KernelTest.For(Saxpy).WithArgs(BufferArg.In(new float[8])).Range(8).ShouldMatch(SaxpyRef));
         Assert.Throws<InvalidOperationException>(() => KernelTest.For("float f() { return 0; }").BuildSpec());
+    }
+
+    [Fact]
+    public void Timeout_StopsReferenceBetweenWorkItems()
+    {
+        // Each work-item blocks for 1 ms, so 100 000 work-items would take about 100 s without a deadline.
+        WorkItemKernel slowReference = (item, args) =>
+        {
+            Thread.Sleep(1);
+            SaxpyRef(item, args);
+        };
+
+        using var device = new ReferenceRunner(SaxpyRef);
+        var builder = KernelTest.For(Saxpy).WithArgs(SaxpyArgs(100_000)).Range(100_000).On(device).Timeout(TimeSpan.FromMilliseconds(100));
+        var watch = Stopwatch.StartNew();
+        var ex = Assert.Throws<KernelTestFailedException>(() => builder.ShouldMatch(slowReference));
+        watch.Stop();
+
+        Assert.Contains("reference runner (reference (C#)) did not finish within 100 ms", ex.Message);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"Timed-out run took {watch.Elapsed}.");
+    }
+
+    [Fact]
+    public void Timeout_RejectsNonPositiveDuration()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => KernelTest.For(Saxpy).Timeout(TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => KernelTest.For(Saxpy).Timeout(TimeSpan.FromMilliseconds(-1)));
     }
 
     [Fact]

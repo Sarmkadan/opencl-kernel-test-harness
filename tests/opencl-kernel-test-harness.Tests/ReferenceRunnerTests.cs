@@ -44,6 +44,23 @@ public class ReferenceRunnerTests
     }
 
     [Fact]
+    public void CancelledToken_StopsBeforeNextWorkItem()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(8)]);
+        var executed = 0;
+        using var cts = new CancellationTokenSource();
+        using var runner = new ReferenceRunner((item, args) =>
+        {
+            executed++;
+            cts.Cancel();
+            args.Buffer<int>(0)[item.X] = 1;
+        });
+
+        Assert.Throws<OperationCanceledException>(() => runner.Run(spec, NDRange.Of(8), cts.Token));
+        Assert.Equal(1, executed);
+    }
+
+    [Fact]
     public void WrongArgumentKind_GivesDescriptiveError()
     {
         var spec = new KernelSpec("kernel void k() {}", "k", [ScalarArg.Of(1), BufferArg.Out<int>(1)]);

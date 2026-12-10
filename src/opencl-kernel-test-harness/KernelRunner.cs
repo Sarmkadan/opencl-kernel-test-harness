@@ -9,15 +9,28 @@ public abstract class KernelRunner : IDisposable
     public abstract string Description { get; }
 
     /// <summary>Runs the kernel. Input data in <paramref name="spec"/> is never mutated.</summary>
-    public KernelRunResult Run(KernelSpec spec, NDRange range)
+    public KernelRunResult Run(KernelSpec spec, NDRange range) => Run(spec, range, CancellationToken.None);
+
+    /// <summary>
+    /// Runs the kernel, stopping early once <paramref name="cancellationToken"/> is cancelled.
+    /// Input data in <paramref name="spec"/> is never mutated.
+    /// </summary>
+    /// <remarks>Runners may report cancellation with their own exception type; see the concrete runner.</remarks>
+    public KernelRunResult Run(KernelSpec spec, NDRange range, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(range);
-        return RunCore(spec, range);
+        return RunCore(spec, range, cancellationToken);
     }
 
     /// <summary>Runner-specific execution.</summary>
     protected abstract KernelRunResult RunCore(KernelSpec spec, NDRange range);
+
+    /// <summary>
+    /// Runner-specific execution that observes <paramref name="cancellationToken"/>. The default ignores the token
+    /// and delegates to <see cref="RunCore(KernelSpec, NDRange)"/>; runners that can stop early override this.
+    /// </summary>
+    protected virtual KernelRunResult RunCore(KernelSpec spec, NDRange range, CancellationToken cancellationToken) => RunCore(spec, range);
 
     /// <inheritdoc />
     public void Dispose()

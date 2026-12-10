@@ -29,7 +29,14 @@ public sealed class ReferenceRunner : KernelRunner
     public override string Description => "reference (C#)";
 
     /// <inheritdoc />
-    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range)
+    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range) => RunCore(spec, range, CancellationToken.None);
+
+    /// <summary>
+    /// Checks <paramref name="cancellationToken"/> before every work-item. A delegate that never returns for a single
+    /// work-item cannot be interrupted; it must return for the run to stop.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">The token was cancelled before all work-items completed.</exception>
+    protected override KernelRunResult RunCore(KernelSpec spec, NDRange range, CancellationToken cancellationToken)
     {
         var values = CreateWorkingValues(spec);
         var args = new KernelArgs(spec.Args, values);
@@ -39,6 +46,7 @@ public sealed class ReferenceRunner : KernelRunner
 
         void Execute(long linear)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var x = linear % sx;
             var y = linear / sx % sy;
             var z = linear / (sx * sy);
@@ -47,7 +55,7 @@ public sealed class ReferenceRunner : KernelRunner
 
         if (Parallel)
         {
-            System.Threading.Tasks.Parallel.For(0L, total, Execute);
+            System.Threading.Tasks.Parallel.For(0L, total, new ParallelOptions { CancellationToken = cancellationToken }, Execute);
         }
         else
         {

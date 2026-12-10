@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace OpenClKernelTestHarness;
@@ -28,6 +29,7 @@ public sealed class KernelTestBuilder
     private string _sourceName = "kernel.cl";
     private int _maxReported = BufferComparer.DefaultMaxReported;
     private KernelRunner? _runner;
+    private TimeSpan? _timeout;
 
     internal KernelTestBuilder(string source)
     {
@@ -117,6 +119,20 @@ public sealed class KernelTestBuilder
         return this;
     }
 
+    /// <summary>
+    /// Limits how long each runner (reference and device, separately) may spend on one run. When the limit passes,
+    /// the run throws <see cref="KernelTestFailedException"/> naming the runner and the elapsed time. A reference
+    /// delegate is only stopped between work-items, so one work-item that never returns still blocks the test.
+    /// A device still busy at the deadline is marked faulted and its context may be unusable afterwards.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is zero or negative.</exception>
+    public KernelTestBuilder Timeout(TimeSpan timeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        _timeout = timeout;
+        return this;
+    }
+
     /// <summary>Builds the <see cref="KernelSpec"/> described by this builder.</summary>
     public KernelSpec BuildSpec()
     {
@@ -157,8 +173,8 @@ public sealed class KernelTestBuilder
         var runner = _runner ?? OpenClRunner.Create();
         try
         {
-            var expected = Execute(reference, spec, range, "reference");
-            var actual = Execute(runner, spec, range, "device");
+            var expected = Execute(reference, spec, range, "reference", _timeout);
+            var actual = Execute(runner, spec, range, "device", _timeout);
             var reports = new List<MismatchReport>();
             foreach (var (index, expectedBuffer) in expected.Outputs.OrderBy(kv => kv.Key))
             {
@@ -191,15 +207,24 @@ public sealed class KernelTestBuilder
         }
     }
 
-    private static KernelRunResult Execute(KernelRunner runner, KernelSpec spec, NDRange range, string role)
+    private static KernelRunResult Execute(KernelRunner runner, KernelSpec spec, NDRange range, string role, TimeSpan? timeout)
     {
+        using var cts = timeout is { } limit ? new CancellationTokenSource(limit) : null;
+        var token = cts?.Token ?? CancellationToken.None;
+        var started = Stopwatch.GetTimestamp();
         try
         {
-            return runner.Run(spec, range);
+            return runner.Run(spec, range, token);
         }
         catch (KernelBuildException ex)
         {
             throw new KernelTestFailedException(ex.Message, [], ex);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new KernelTestFailedException(
+                FormattableString.Invariant($"The {role} runner ({runner.Description}) did not finish within {timeout!.Value.TotalMilliseconds:F0} ms; gave up after {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms."),
+                []);
         }
         catch (Exception ex) when (ex is OpenClException or IndexOutOfRangeException or InvalidOperationException or ArgumentException)
         {
