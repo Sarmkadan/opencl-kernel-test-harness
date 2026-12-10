@@ -1,0 +1,102 @@
+using OpenClKernelTestHarness;
+
+namespace OpenClKernelTestHarness.Tests;
+
+public class KernelTestBuilderTests
+{
+    private const string Saxpy = """
+        __kernel void saxpy(__global const float* x, __global float* y, const float a)
+        {
+            size_t i = get_global_id(0);
+            y[i] = a * x[i] + y[i];
+        }
+        """;
+
+    private static void SaxpyRef(WorkItem item, KernelArgs args)
+    {
+        var y = args.Buffer<float>(1);
+        y[item.X] = (args.Scalar<float>(2) * args.Buffer<float>(0)[item.X]) + y[item.X];
+    }
+
+    private static KernelArg[] SaxpyArgs(int n) =>
+    [
+        BufferArg.In(Enumerable.Range(0, n).Select(i => i * 0.5f).ToArray(), "x"),
+        BufferArg.InOut(Enumerable.Range(0, n).Select(i => 1f + i).ToArray(), "y"),
+        ScalarArg.Of(2f),
+    ];
+
+    [Fact]
+    public void MatchingRunners_Pass()
+    {
+        using var underTest = new ReferenceRunner(SaxpyRef);
+        var reports = KernelTest.For(Saxpy).WithArgs(SaxpyArgs(256)).Range(256).On(underTest).ShouldMatch(SaxpyRef);
+        var r = Assert.Single(reports);
+        Assert.True(r.IsMatch);
+        Assert.Equal("y", r.BufferName);
+    }
+
+    [Fact]
+    public void DivergentRunner_FailsWithMismatchReport()
+    {
+        using var buggy = new ReferenceRunner((item, args) =>
+        {
+            SaxpyRef(item, args);
+            if (item.X >= 200)
+            {
+                args.Buffer<float>(1)[item.X] += 1f;
+            }
+        });
+
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(256)).Range(256).On(buggy).ReportFirst(2).ShouldMatch(SaxpyRef));
+
+        Assert.Contains("'saxpy'", ex.Message);
+        Assert.Contains("56 of 256 elements differ", ex.Message);
+        var report = Assert.Single(ex.Reports);
+        Assert.Equal([200L, 201L], report.FirstMismatches.Select(m => m.Index));
+    }
+
+    [Fact]
+    public void PerBufferTolerance_OverridesDefault()
+    {
+        using var noisy = new ReferenceRunner((item, args) =>
+        {
+            SaxpyRef(item, args);
+            var y = args.Buffer<float>(1);
+            y[item.X] = MathF.BitIncrement(y[item.X]);
+        });
+
+        var builder = KernelTest.For(Saxpy).WithArgs(SaxpyArgs(64)).Range(64).On(noisy);
+        Assert.Throws<KernelTestFailedException>(() => builder.ShouldMatch(SaxpyRef));
+        builder.WithTolerance(1, Tolerance.Ulps(1));
+        Assert.True(builder.ShouldMatch(SaxpyRef)[0].IsMatch);
+    }
+
+    [Fact]
+    public void RunnerException_BecomesTestFailure()
+    {
+        using var crashing = new ReferenceRunner((item, args) => args.Buffer<float>(1)[item.X + 1000] = 0);
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).Range(8).On(crashing).ShouldMatch(SaxpyRef));
+        Assert.Contains("device runner", ex.Message);
+    }
+
+    [Fact]
+    public void MisconfiguredBuilder_ThrowsBeforeRunning()
+    {
+        Assert.Throws<InvalidOperationException>(() => KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).ShouldMatch(SaxpyRef));
+        Assert.Throws<InvalidOperationException>(() =>
+            KernelTest.For(Saxpy).WithArgs(BufferArg.In(new float[8])).Range(8).ShouldMatch(SaxpyRef));
+        Assert.Throws<InvalidOperationException>(() => KernelTest.For("float f() { return 0; }").BuildSpec());
+    }
+
+    [Fact]
+    public void BuildSpec_CarriesDefinesOptionsAndEntry()
+    {
+        var spec = KernelTest.For(Saxpy).Entry("saxpy").Define("N", "4").BuildOptions("-cl-mad-enable").SourceName("s.cl").BuildSpec();
+        Assert.Equal("saxpy", spec.EntryPoint);
+        Assert.Equal("-cl-mad-enable", spec.BuildOptions);
+        Assert.StartsWith("#define N 4\n", spec.BuildProgramText());
+        Assert.Equal("s.cl", spec.SourceName);
+    }
+}

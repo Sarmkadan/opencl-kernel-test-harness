@@ -1,0 +1,78 @@
+using OpenClKernelTestHarness;
+
+namespace OpenClKernelTestHarness.Tests;
+
+public class BuildLogParserTests
+{
+    private const string Source = "kernel void k(global float* a)\n{\n    a[0] = undefined_thing;\n}\n";
+
+    [Fact]
+    public void ParsesClangStyleErrors_WithLineAndColumn()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        const string log = "<source>:3:12: error: use of undeclared identifier 'undefined_thing'\n    a[0] = undefined_thing;\n           ^\n1 error generated.";
+
+        var d = Assert.Single(BuildLogParser.Parse(log, spec));
+
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Equal(3, d.Line);
+        Assert.Equal(12, d.Column);
+        Assert.Equal("    a[0] = undefined_thing;", d.SourceLine);
+    }
+
+    [Fact]
+    public void SubtractsDefinePrelude_FromLineNumbers()
+    {
+        var spec = new KernelSpec(Source, "k", [])
+        {
+            Defines = new Dictionary<string, string> { ["A"] = "1", ["B"] = "2" },
+            SourceName = "kernels/k.cl",
+        };
+        var d = Assert.Single(BuildLogParser.Parse("input.cl:5:12: error: boom", spec));
+
+        Assert.Equal(3, d.Line);
+        var formatted = d.Format(spec.SourceName);
+        Assert.StartsWith("kernels/k.cl(3,12): error: boom", formatted);
+        Assert.EndsWith(new string(' ', 4 + 11) + "^", formatted);
+    }
+
+    [Fact]
+    public void ParsesPoclSeverityFirstFormat()
+    {
+        var spec = new KernelSpec(Source, "k", []) { Defines = new Dictionary<string, string> { ["X"] = "1" } };
+        var d = Assert.Single(BuildLogParser.Parse("error: /root/.cache/pocl/kcache/tempfile_7T0HvF.cl:4:12: use of undeclared identifier 'undefined_thing'", spec));
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Equal(3, d.Line);
+        Assert.Equal(12, d.Column);
+        Assert.Equal("use of undeclared identifier 'undefined_thing'", d.Message);
+    }
+
+    [Fact]
+    public void DiagnosticsInPrelude_HaveNoUserLine()
+    {
+        var spec = new KernelSpec(Source, "k", []) { Defines = new Dictionary<string, string> { ["A"] = "(" } };
+        var d = Assert.Single(BuildLogParser.Parse("<source>:1:11: error: expected expression", spec));
+        Assert.Equal(0, d.Line);
+        Assert.Null(d.SourceLine);
+    }
+
+    [Fact]
+    public void ParsesWarningsNotesAndUnlocatedErrors()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        const string log = "<source>:1:1: warning: unused\r\n<source>:2:1: note: here\r\nerror: linking failed\r\n";
+        var ds = BuildLogParser.Parse(log, spec);
+        Assert.Equal([DiagnosticSeverity.Warning, DiagnosticSeverity.Note, DiagnosticSeverity.Error], ds.Select(x => x.Severity));
+        Assert.Equal(0, ds[2].Line);
+    }
+
+    [Fact]
+    public void KernelBuildException_MessageListsMappedErrors()
+    {
+        var spec = new KernelSpec(Source, "k", []) { SourceName = "k.cl" };
+        var ex = new KernelBuildException(spec, "<source>:3:12: error: use of undeclared identifier 'undefined_thing'", -11);
+        Assert.Contains("failed to build (OpenCL error -11)", ex.Message);
+        Assert.Contains("k.cl(3,12): error: use of undeclared identifier", ex.Message);
+        Assert.Single(ex.Diagnostics);
+    }
+}

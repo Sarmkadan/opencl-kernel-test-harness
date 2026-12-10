@@ -1,0 +1,110 @@
+using OpenClKernelTestHarness;
+
+namespace OpenClKernelTestHarness.Tests;
+
+/// <summary>
+/// Device tests. They run against any OpenCL device (POCL on CI) and are skipped when none is installed.
+/// </summary>
+public class OpenClRunnerTests
+{
+    private static OpenClRunner CreateRunnerOrSkip()
+    {
+        Skip.IfNot(OpenClEnvironment.IsAvailable, OpenClEnvironment.UnavailableReason);
+        return OpenClRunner.Create();
+    }
+
+    [SkippableFact]
+    public void Saxpy_MatchesReference_OnDevice()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = """
+            __kernel void saxpy(__global const float* x, __global float* y, const float a)
+            {
+                size_t i = get_global_id(0);
+                y[i] = a * x[i] + y[i];
+            }
+            """;
+        var x = Enumerable.Range(0, 1024).Select(i => i * 0.25f).ToArray();
+        var y = Enumerable.Range(0, 1024).Select(i => 1f - i).ToArray();
+
+        var reports = KernelTest.For(src)
+            .WithArgs(BufferArg.In(x), BufferArg.InOut(y), ScalarArg.Of(3f))
+            .Range(1024)
+            .WithTolerance(Tolerance.Ulps(1))
+            .On(runner)
+            .ShouldMatch((item, args) =>
+            {
+                var yy = args.Buffer<float>(1);
+                yy[item.X] = (args.Scalar<float>(2) * args.Buffer<float>(0)[item.X]) + yy[item.X];
+            });
+
+        Assert.True(reports[0].IsMatch);
+        Assert.Equal(1f - 1023, y[1023]);
+    }
+
+    [SkippableFact]
+    public void TwoDimensionalIntegerKernel_WithDefinesAndLocalSize()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = """
+            kernel void idx(global int* o)
+            {
+                int x = get_global_id(0), y = get_global_id(1);
+                o[y * W + x] = x * FACTOR + y + (int)get_group_id(0);
+            }
+            """;
+        KernelTest.For(src).Define("W", "16").Define("FACTOR", "100")
+            .WithArgs(BufferArg.Out<int>(16 * 8))
+            .Range(NDRange.Of(16, 8).WithLocal(4, 2))
+            .On(runner)
+            .ShouldMatch((item, args) =>
+                args.Buffer<int>(0)[item.LinearId] = (int)((item.GlobalId(0) * 100) + item.GlobalId(1) + item.GroupId(0)));
+    }
+
+    [SkippableFact]
+    public void PrecisionLossInKernel_IsDetected()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string halfFree = "kernel void k(global const float* a, global float* o) { size_t i = get_global_id(0); o[i] = a[i] * 1.0001f; }";
+        var a = Enumerable.Range(1, 64).Select(i => i * 1.37f).ToArray();
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(halfFree).WithArgs(BufferArg.In(a), BufferArg.Out<float>(64)).Range(64).WithTolerance(Tolerance.Ulps(4)).On(runner)
+                .ShouldMatch((item, args) => args.Buffer<float>(1)[item.X] = args.Buffer<float>(0)[item.X]));
+        Assert.NotEmpty(ex.Reports[0].FirstMismatches);
+    }
+
+    [SkippableFact]
+    public void CompileError_IsReportedWithMappedLine()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void broken(global float* o)\n{\n    o[0] = not_declared;\n}\n";
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(src).Define("UNUSED", "1").SourceName("broken.cl")
+                .WithArgs(BufferArg.Out<float>(1)).Range(1).On(runner)
+                .ShouldMatch((_, args) => args.Buffer<float>(0)[0] = 0));
+
+        var build = Assert.IsType<KernelBuildException>(ex.InnerException);
+        var error = Assert.Single(build.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(3, error.Line);
+        Assert.Contains("broken.cl(3,", ex.Message);
+    }
+
+    [SkippableFact]
+    public void ArgumentCountMismatch_FailsClearly()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global float* o, float v) { o[get_global_id(0)] = v; }";
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(src).WithArgs(BufferArg.Out<float>(4)).Range(4).On(runner)
+                .ShouldMatch((item, args) => args.Buffer<float>(0)[item.X] = 0));
+        Assert.Contains("declares 2 arguments but 1 were supplied", ex.Message);
+    }
+
+    [Fact]
+    public void MissingPlatform_IsReportedWithoutThrowing()
+    {
+        var ok = OpenClRunner.TryCreate(out _, out var reason, new OpenClDeviceOptions { PlatformNameContains = "no-such-platform-xyz" });
+        Assert.False(ok);
+        Assert.False(string.IsNullOrEmpty(reason));
+    }
+}
