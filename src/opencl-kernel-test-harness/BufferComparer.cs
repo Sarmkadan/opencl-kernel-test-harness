@@ -43,6 +43,24 @@ public static class BufferComparer
 
             var ed = element.ToDouble(e);
             var ad = element.ToDouble(a);
+            if (double.IsNaN(ed) || double.IsNaN(ad))
+            {
+                // NaN policy is decided solely by Tolerance; a passing NaN pair must not inflate the maxima.
+                if (tolerance.Accepts(ed, ad, ulp))
+                {
+                    continue;
+                }
+
+                maxUlp = long.MaxValue;
+                count++;
+                if (first.Count < maxReported)
+                {
+                    first.Add(new Mismatch(i, ed, ad, double.NaN, ulp));
+                }
+
+                continue;
+            }
+
             var abs = Math.Abs(ed - ad);
             if (double.IsFinite(abs))
             {
