@@ -100,6 +100,19 @@ public class OpenClRunnerTests
         Assert.Contains("declares 2 arguments but 1 were supplied", ex.Message);
     }
 
+    [SkippableFact]
+    public void LocalSizeAboveWorkGroupLimit_IsRejectedBeforeEnqueue()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global float* o) { o[get_global_id(0)] = 1.0f; }";
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(src).WithArgs(BufferArg.Out<float>(8192)).Range(NDRange.Of(8192).WithLocal(8192)).On(runner)
+                .ShouldMatch((item, args) => args.Buffer<float>(0)[item.X] = 1f));
+        Assert.Contains("Local work-group size 8192 (local = 8192) exceeds the limit for kernel 'k'", ex.Message);
+        Assert.Contains("CL_DEVICE_MAX_WORK_GROUP_SIZE", ex.Message);
+        Assert.Contains("CL_KERNEL_WORK_GROUP_SIZE", ex.Message);
+    }
+
     [Fact]
     public void MissingPlatform_IsReportedWithoutThrowing()
     {

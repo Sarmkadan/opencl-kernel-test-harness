@@ -71,7 +71,7 @@ public class BuildLogParserTests
     {
         var spec = new KernelSpec(Source, "k", []) { SourceName = "k.cl" };
         var ex = new KernelBuildException(spec, "<source>:3:12: error: use of undeclared identifier 'undefined_thing'", -11);
-        Assert.Contains("failed to build (OpenCL error -11)", ex.Message);
+        Assert.Contains("failed to build with CL_BUILD_PROGRAM_FAILURE (-11)", ex.Message);
         Assert.Contains("k.cl(3,12): error: use of undeclared identifier", ex.Message);
         Assert.Single(ex.Diagnostics);
     }

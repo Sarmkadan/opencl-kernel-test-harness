@@ -163,6 +163,11 @@ public sealed unsafe class OpenClRunner : KernelRunner
                 throw new ArgumentException($"Kernel '{spec.EntryPoint}' declares {declaredArgs} arguments but {spec.Args.Count} were supplied.");
             }
 
+            if (range.Local is { } workGroup)
+            {
+                CheckWorkGroupSize(spec, kernel, workGroup);
+            }
+
             for (var i = 0; i < spec.Args.Count; i++)
             {
                 var arg = spec.Args[i];
@@ -289,6 +294,28 @@ public sealed unsafe class OpenClRunner : KernelRunner
         }
 
         return Encoding.UTF8.GetString(buf).TrimEnd('\0');
+    }
+
+    private void CheckWorkGroupSize(KernelSpec spec, nint kernel, IReadOnlyList<long> local)
+    {
+        nuint deviceMax;
+        Check(_cl.GetDeviceInfo(_device, DeviceInfo.MaxWorkGroupSize, (nuint)sizeof(nuint), &deviceMax, null), "clGetDeviceInfo");
+        nuint kernelMax;
+        Check(_cl.GetKernelWorkGroupInfo(kernel, _device, KernelWorkGroupInfo.WorkGroupSize, (nuint)sizeof(nuint), &kernelMax, null), "clGetKernelWorkGroupInfo");
+
+        long requested = 1;
+        foreach (var size in local)
+        {
+            requested *= size;
+        }
+
+        var limit = Math.Min((ulong)deviceMax, (ulong)kernelMax);
+        if ((ulong)requested > limit)
+        {
+            throw new ArgumentException(
+                $"Local work-group size {requested} (local = {string.Join(" x ", local)}) exceeds the limit for kernel '{spec.EntryPoint}' on '{DeviceName}': " +
+                $"CL_DEVICE_MAX_WORK_GROUP_SIZE is {deviceMax}, CL_KERNEL_WORK_GROUP_SIZE is {kernelMax}.");
+        }
     }
 
     private static byte[] ScalarBytes(KernelArg arg)

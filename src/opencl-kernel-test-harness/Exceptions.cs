@@ -28,7 +28,7 @@ public sealed class KernelBuildException : Exception
         ArgumentNullException.ThrowIfNull(spec);
         diagnostics = BuildLogParser.Parse(log, spec);
         var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-        var header = $"Kernel '{spec.EntryPoint}' failed to build (OpenCL error {code}).";
+        var header = $"Kernel '{spec.EntryPoint}' failed to build with {OpenClErrorNames.Describe(code)}.";
         if (errors.Count == 0)
         {
             return string.IsNullOrWhiteSpace(log) ? header : header + "\n" + log.Trim();
@@ -57,7 +57,7 @@ public sealed class OpenClException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="OpenClException"/> class.</summary>
     public OpenClException(string operation, int errorCode)
-        : base($"{operation} failed with OpenCL error {errorCode}.")
+        : base($"{operation} failed with {OpenClErrorNames.Describe(errorCode)}.")
     {
         Operation = operation;
         ErrorCode = errorCode;
