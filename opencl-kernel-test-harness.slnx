@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/opencl-kernel-test-harness/">
+    <Project Path="src/opencl-kernel-test-harness/OpenClKernelTestHarness.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/opencl-kernel-test-harness.Tests/">
+    <Project Path="tests/opencl-kernel-test-harness.Tests/OpenClKernelTestHarness.Tests.csproj" />
+  </Folder>
+</Solution>
