@@ -227,6 +227,22 @@ public class OpenClRunnerTests
         Assert.Equal(range, runner.ResolveRange(spec, range));
     }
 
+    [SkippableFact]
+    public void UnknownEntry_ListsAvailableKernels()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global int* o){ o[get_global_id(0)] = 1; }";
+
+        var ex = Assert.Throws<KernelTestFailedException>(() => KernelTest.For(src)
+            .Entry("K")
+            .WithArgs(BufferArg.Out<int>(4))
+            .Range(4)
+            .On(runner)
+            .ShouldMatch((item, args) => args.Buffer<int>(0)[item.X] = 1));
+
+        Assert.Contains("Did you mean 'k'", ex.Message);
+    }
+
     [Fact]
     public void LargestDivisorAtMost_PicksLargestDivisorWithinLimit()
     {

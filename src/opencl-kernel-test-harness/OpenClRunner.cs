@@ -189,7 +189,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
             kernel = _cl.CreateKernel(program, spec.EntryPoint, &err);
             if (err != 0)
             {
-                throw new KernelBuildException(spec, $"error: kernel '{spec.EntryPoint}' not found in program (clCreateKernel error {err})", err);
+                throw KernelNotFound(spec, program, err);
             }
 
             nuint kernelMax;
@@ -283,7 +283,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
             kernel = _cl.CreateKernel(program, spec.EntryPoint, &err);
             if (err != 0)
             {
-                throw new KernelBuildException(spec, $"error: kernel '{spec.EntryPoint}' not found in program (clCreateKernel error {err})", err);
+                throw KernelNotFound(spec, program, err);
             }
 
             uint declaredArgs;
@@ -457,6 +457,46 @@ public sealed unsafe class OpenClRunner : KernelRunner
         }
 
         return Encoding.UTF8.GetString(buf).TrimEnd('\0');
+    }
+
+    /// <summary>
+    /// Builds the error for an entry point that <c>clCreateKernel</c> could not find. The message lists the kernels the
+    /// compiled program contains; when the runtime does not report them, it falls back to scanning the source and says so.
+    /// </summary>
+    private KernelBuildException KernelNotFound(KernelSpec spec, nint program, int err)
+    {
+        var names = GetProgramKernelNames(program);
+        var note = string.Empty;
+        if (names.Length == 0)
+        {
+            names = [.. KernelSpec.DetectEntryPoints(spec.Source)];
+            note = " The runtime reported no kernel names, so the list was read from the source text and may include kernels the compiler disabled.";
+        }
+
+        // One error line: the build-log parser keeps only error lines once it finds any, so the hint must be on one.
+        var log = $"error: kernel '{spec.EntryPoint}' not found in program (clCreateKernel error {err}). {KernelNameHint.Describe(spec.EntryPoint, names)}{note}";
+        return new KernelBuildException(spec, log, err);
+    }
+
+    /// <summary>Returns the kernel names of a built program (<c>CL_PROGRAM_KERNEL_NAMES</c>), or an empty array when they cannot be read.</summary>
+    private string[] GetProgramKernelNames(nint program)
+    {
+        nuint size;
+        if (_cl.GetProgramInfo(program, ProgramInfo.KernelNames, 0, null, &size) != 0 || size == 0)
+        {
+            return [];
+        }
+
+        var buf = new byte[(int)size];
+        fixed (byte* p = buf)
+        {
+            if (_cl.GetProgramInfo(program, ProgramInfo.KernelNames, size, p, null) != 0)
+            {
+                return [];
+            }
+        }
+
+        return Encoding.UTF8.GetString(buf).TrimEnd('\0').Split(';', StringSplitOptions.RemoveEmptyEntries);
     }
 
     private void CheckWorkGroupSize(KernelSpec spec, nint kernel, IReadOnlyList<long> local)
