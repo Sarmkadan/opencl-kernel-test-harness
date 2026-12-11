@@ -57,7 +57,7 @@ public sealed class KernelTestBuilder
             }
         }
 
-        _args = args;
+        _args = (KernelArg[])args.Clone();
         return this;
     }
 
