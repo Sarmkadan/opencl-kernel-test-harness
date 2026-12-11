@@ -100,6 +100,58 @@ public class OpenClRunnerTests
         Assert.Contains("declares 2 arguments but 1 were supplied", ex.Message);
     }
 
+    [Fact]
+    public void DescribeArgMismatch_Scalar_WithKernelInfo()
+    {
+        var message = OpenClRunner.DescribeArgMismatch(2, ScalarArg.Of(3.0, "a"), 8, isBuffer: false, "float", "a", -51);
+        Assert.Contains("Argument 2 ('a')", message);
+        Assert.Contains("Double (8 bytes)", message);
+        Assert.Contains("'float a'", message);
+        Assert.Contains("-51", message);
+    }
+
+    [Fact]
+    public void DescribeArgMismatch_Scalar_WithoutKernelInfo()
+    {
+        var message = OpenClRunner.DescribeArgMismatch(2, ScalarArg.Of(3.0), 8, isBuffer: false, null, null, -51);
+        Assert.Contains("the kernel parameter", message);
+        Assert.DoesNotContain("'float", message);
+    }
+
+    [Fact]
+    public void DescribeArgMismatch_Buffer()
+    {
+        var message = OpenClRunner.DescribeArgMismatch(0, BufferArg.Out<float>(4), 8, isBuffer: true, "float", "v", -51);
+        Assert.Contains("Argument 0 ('arg0')", message);
+        Assert.Contains("buffer of Single", message);
+    }
+
+    [SkippableFact]
+    public void DoubleScalarForFloatParameter_FailsClearly()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global float* o, float v) { o[get_global_id(0)] = v; }";
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(src).WithArgs(BufferArg.Out<float>(4), ScalarArg.Of(2.0)).Range(4).On(runner)
+                .ShouldMatch((item, args) => args.Buffer<float>(0)[item.X] = 2f));
+        Assert.Contains("Argument 1", ex.Message);
+        Assert.Contains("Double", ex.Message);
+        Assert.Contains("8 bytes", ex.Message);
+    }
+
+    [SkippableFact]
+    public void LongScalarForIntParameter_FailsClearly()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global int* o, int v) { o[get_global_id(0)] = v; }";
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(src).WithArgs(BufferArg.Out<int>(4), ScalarArg.Of(5L)).Range(4).On(runner)
+                .ShouldMatch((item, args) => args.Buffer<int>(0)[item.X] = 5));
+        Assert.Contains("Argument 1", ex.Message);
+        Assert.Contains("Int64", ex.Message);
+        Assert.Contains("8 bytes", ex.Message);
+    }
+
     [SkippableFact]
     public void LocalSizeAboveWorkGroupLimit_IsRejectedBeforeEnqueue()
     {

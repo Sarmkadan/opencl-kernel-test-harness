@@ -53,6 +53,15 @@ public sealed unsafe class OpenClRunner : KernelRunner
     /// <summary><c>CL_COMPLETE</c>: the command has finished executing.</summary>
     private const int ClComplete = 0;
 
+    /// <summary><c>CL_INVALID_MEM_OBJECT</c>: a buffer handle was passed for an argument that is not a buffer.</summary>
+    private const int ClInvalidMemObject = -38;
+
+    /// <summary><c>CL_INVALID_ARG_VALUE</c>: the argument value is not valid for the kernel parameter.</summary>
+    private const int ClInvalidArgValue = -50;
+
+    /// <summary><c>CL_INVALID_ARG_SIZE</c>: the argument size does not match the kernel parameter size.</summary>
+    private const int ClInvalidArgSize = -51;
+
     private OpenClRunner(CL cl, nint device, string platformName, string deviceName, OpenClDeviceKind kind)
     {
         _cl = cl;
@@ -198,30 +207,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
                 CheckWorkGroupSize(spec, kernel, workGroup);
             }
 
-            for (var i = 0; i < spec.Args.Count; i++)
-            {
-                var arg = spec.Args[i];
-                if (values[i] is Array array)
-                {
-                    var handle = GCHandle.Alloc(array, GCHandleType.Pinned);
-                    pins.Add(handle);
-                    hostPointers[i] = handle.AddrOfPinnedObject();
-                    var bytes = (nuint)System.Buffer.ByteLength(array);
-                    var flags = MemFlags.CopyHostPtr | (arg.IsComparedOutput ? MemFlags.ReadWrite : MemFlags.ReadOnly);
-                    buffers[i] = _cl.CreateBuffer(_context, flags, bytes, (void*)hostPointers[i], &err);
-                    Check(err, "clCreateBuffer");
-                    var mem = buffers[i];
-                    Check(_cl.SetKernelArg(kernel, (uint)i, (nuint)sizeof(nint), &mem), $"clSetKernelArg({i})");
-                }
-                else
-                {
-                    var bytes = ScalarBytes(arg);
-                    fixed (byte* p = bytes)
-                    {
-                        Check(_cl.SetKernelArg(kernel, (uint)i, (nuint)bytes.Length, p), $"clSetKernelArg({i})");
-                    }
-                }
-            }
+            BindArguments(kernel, spec, values, buffers, hostPointers, pins);
 
             var dims = range.Dimensions;
             var global = stackalloc nuint[dims];
@@ -402,6 +388,108 @@ public sealed unsafe class OpenClRunner : KernelRunner
                 $"Local work-group size {requested} (local = {string.Join(" x ", local)}) exceeds the limit for kernel '{spec.EntryPoint}' on '{DeviceName}': " +
                 $"CL_DEVICE_MAX_WORK_GROUP_SIZE is {deviceMax}, CL_KERNEL_WORK_GROUP_SIZE is {kernelMax}.");
         }
+    }
+
+    /// <summary>
+    /// Creates a buffer for every array argument and binds all arguments to <paramref name="kernel"/>.
+    /// A size or value mismatch (<c>CL_INVALID_ARG_SIZE</c>, <c>CL_INVALID_ARG_VALUE</c>, <c>CL_INVALID_MEM_OBJECT</c>)
+    /// throws an <see cref="ArgumentException"/> that names the argument and the kernel parameter when the driver reports them.
+    /// </summary>
+    /// <exception cref="ArgumentException">The host argument does not match the kernel parameter.</exception>
+    /// <exception cref="OpenClException">Any other OpenCL error.</exception>
+    private void BindArguments(nint kernel, KernelSpec spec, object[] values, nint[] buffers, nint[] hostPointers, List<GCHandle> pins)
+    {
+        for (var i = 0; i < spec.Args.Count; i++)
+        {
+            var arg = spec.Args[i];
+            if (values[i] is Array array)
+            {
+                var handle = GCHandle.Alloc(array, GCHandleType.Pinned);
+                pins.Add(handle);
+                hostPointers[i] = handle.AddrOfPinnedObject();
+                var bytes = (nuint)System.Buffer.ByteLength(array);
+                var flags = MemFlags.CopyHostPtr | (arg.IsComparedOutput ? MemFlags.ReadWrite : MemFlags.ReadOnly);
+                int err;
+                buffers[i] = _cl.CreateBuffer(_context, flags, bytes, (void*)hostPointers[i], &err);
+                Check(err, "clCreateBuffer");
+                var mem = buffers[i];
+                var setErr = _cl.SetKernelArg(kernel, (uint)i, (nuint)sizeof(nint), &mem);
+                ThrowIfArgumentMismatch(kernel, i, arg, sizeof(nint), isBuffer: true, setErr);
+                Check(setErr, $"clSetKernelArg({i})");
+            }
+            else
+            {
+                var bytes = ScalarBytes(arg);
+                fixed (byte* p = bytes)
+                {
+                    var setErr = _cl.SetKernelArg(kernel, (uint)i, (nuint)bytes.Length, p);
+                    ThrowIfArgumentMismatch(kernel, i, arg, bytes.Length, isBuffer: false, setErr);
+                    Check(setErr, $"clSetKernelArg({i})");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Throws an <see cref="ArgumentException"/> describing the mismatch when <paramref name="errorCode"/> is one of the
+    /// argument-type errors; returns normally for every other code, which the caller passes to <see cref="Check"/>.
+    /// </summary>
+    private void ThrowIfArgumentMismatch(nint kernel, int index, KernelArg arg, int hostBytes, bool isBuffer, int errorCode)
+    {
+        if (errorCode is not (ClInvalidArgSize or ClInvalidArgValue or ClInvalidMemObject))
+        {
+            return;
+        }
+
+        // Best effort: the parameter type and name are only available when the driver keeps them or the program was built with -cl-kernel-arg-info.
+        var typeName = QueryKernelArgString(kernel, index, KernelArgInfo.TypeName);
+        var paramName = QueryKernelArgString(kernel, index, KernelArgInfo.Name);
+        throw new ArgumentException(DescribeArgMismatch(index, arg, hostBytes, isBuffer, typeName, paramName, errorCode));
+    }
+
+    /// <summary>
+    /// Returns the kernel argument information string, or <see langword="null"/> when the driver does not provide it.
+    /// </summary>
+    private string? QueryKernelArgString(nint kernel, int index, KernelArgInfo info)
+    {
+        nuint size;
+        if (_cl.GetKernelArgInfo(kernel, (uint)index, info, 0, null, &size) != 0 || size == 0)
+        {
+            return null;
+        }
+
+        var buf = new byte[(int)size];
+        fixed (byte* p = buf)
+        {
+            if (_cl.GetKernelArgInfo(kernel, (uint)index, info, size, p, null) != 0)
+            {
+                return null;
+            }
+        }
+
+        var text = Encoding.UTF8.GetString(buf).TrimEnd('\0').Trim();
+        return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>
+    /// Builds the diagnostic for an argument whose host type does not match the kernel parameter.
+    /// </summary>
+    /// <param name="index">Zero-based argument position.</param>
+    /// <param name="arg">The supplied argument.</param>
+    /// <param name="hostBytes">Size in bytes of the host scalar passed to <c>clSetKernelArg</c>.</param>
+    /// <param name="isBuffer">Whether a buffer handle, rather than a scalar, was passed.</param>
+    /// <param name="kernelTypeName">The kernel parameter type (for example <c>float</c>), or <see langword="null"/> when unknown.</param>
+    /// <param name="kernelParamName">The kernel parameter name, or <see langword="null"/> when unknown.</param>
+    /// <param name="errorCode">The OpenCL error returned by <c>clSetKernelArg</c>.</param>
+    internal static string DescribeArgMismatch(int index, KernelArg arg, int hostBytes, bool isBuffer, string? kernelTypeName, string? kernelParamName, int errorCode)
+    {
+        var declared = string.Join(' ', new[] { kernelTypeName, kernelParamName }.Where(s => !string.IsNullOrEmpty(s)));
+        var parameter = declared.Length == 0 ? "the kernel parameter" : $"kernel parameter '{declared}'";
+        var head = $"Argument {index} ('{arg.DisplayName(index)}'):";
+        var code = $"clSetKernelArg returned {errorCode}";
+        return isBuffer
+            ? $"{head} a buffer of {arg.ElementType.Name} was supplied, but {parameter} is not a buffer ({code})."
+            : $"{head} host scalar of {arg.ElementType.Name} ({hostBytes} bytes) does not match {parameter} ({code}). Use ScalarArg.Of with the matching C# type.";
     }
 
     private static byte[] ScalarBytes(KernelArg arg)
