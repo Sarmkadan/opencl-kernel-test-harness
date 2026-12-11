@@ -74,6 +74,67 @@ public class KernelTestBuilderTests
     }
 
     [Fact]
+    public void ToleranceForInputBuffer_IsRejected()
+    {
+        using var device = new ReferenceRunner(SaxpyRef);
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).WithTolerance(0, Tolerance.Ulps(1)).Range(8).On(device).ShouldMatch(SaxpyRef));
+        Assert.Contains("argument 0 ('x')", ex.Message);
+        Assert.Contains("not an output buffer", ex.Message);
+    }
+
+    [Fact]
+    public void ToleranceIndexOutOfRange_IsRejected()
+    {
+        using var device = new ReferenceRunner(SaxpyRef);
+        var high = Assert.Throws<InvalidOperationException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).WithTolerance(3, Tolerance.Ulps(1)).Range(8).On(device).ShouldMatch(SaxpyRef));
+        Assert.Contains("3 arguments", high.Message);
+
+        var negative = Assert.Throws<InvalidOperationException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).WithTolerance(-1, Tolerance.Ulps(1)).Range(8).On(device).ShouldMatch(SaxpyRef));
+        Assert.Contains("3 arguments", negative.Message);
+    }
+
+    [Fact]
+    public void ToleranceBeforeArgs_IsValidatedAtRun()
+    {
+        using var noisy = new ReferenceRunner((item, args) =>
+        {
+            SaxpyRef(item, args);
+            var y = args.Buffer<float>(1);
+            y[item.X] = MathF.BitIncrement(y[item.X]);
+        });
+
+        var reports = KernelTest.For(Saxpy).WithTolerance(1, Tolerance.Ulps(1)).WithArgs(SaxpyArgs(64)).Range(64).On(noisy).ShouldMatch(SaxpyRef);
+        Assert.True(Assert.Single(reports).IsMatch);
+    }
+
+    [Fact]
+    public void NullArgument_IsRejected()
+    {
+        Assert.Throws<ArgumentException>(() => KernelTest.For(Saxpy).WithArgs(BufferArg.Out<float>(4), null!));
+    }
+
+    [Fact]
+    public void RunnerMissingOutput_BecomesTestFailure()
+    {
+        using var incomplete = new MissingOutputRunner();
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).Range(8).On(incomplete).ShouldMatch(SaxpyRef));
+        Assert.Contains("returned no output for argument 1 ('y')", ex.Message);
+        Assert.Empty(ex.Reports);
+    }
+
+    private sealed class MissingOutputRunner : KernelRunner
+    {
+        public override string Description => "fake";
+
+        protected override KernelRunResult RunCore(KernelSpec spec, NDRange range) =>
+            new("fake", new Dictionary<int, Array>());
+    }
+
+    [Fact]
     public void RunnerException_BecomesTestFailure()
     {
         using var crashing = new ReferenceRunner((item, args) => args.Buffer<float>(1)[item.X + 1000] = 0);

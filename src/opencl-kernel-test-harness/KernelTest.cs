@@ -49,6 +49,14 @@ public sealed class KernelTestBuilder
     public KernelTestBuilder WithArgs(params KernelArg[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] is null)
+            {
+                throw new ArgumentException($"Argument {i + 1} is null.", nameof(args));
+            }
+        }
+
         _args = args;
         return this;
     }
@@ -169,6 +177,7 @@ public sealed class KernelTestBuilder
             throw new InvalidOperationException("The kernel has no output buffers to compare; use BufferArg.Out or BufferArg.InOut.");
         }
 
+        ValidatePerBufferTolerances();
         var spec = BuildSpec();
         var ownsRunner = _runner is null;
         var runner = _runner ?? OpenClRunner.Create();
@@ -176,12 +185,29 @@ public sealed class KernelTestBuilder
         {
             var expected = Execute(reference, spec, range, "reference", _timeout);
             var actual = Execute(runner, spec, range, "device", _timeout);
+            foreach (var index in actual.Outputs.Keys.OrderBy(i => i))
+            {
+                if (!expected.Outputs.ContainsKey(index))
+                {
+                    throw new KernelTestFailedException(
+                        $"The device runner ({runner.Description}) returned output for argument {index} ('{spec.Args[index].DisplayName(index)}'), which the reference did not produce.",
+                        []);
+                }
+            }
+
             var reports = new List<MismatchReport>();
             foreach (var (index, expectedBuffer) in expected.Outputs.OrderBy(kv => kv.Key))
             {
-                var tolerance = _perBuffer.GetValueOrDefault(index, _tolerance);
                 var name = spec.Args[index].DisplayName(index);
-                reports.Add(BufferComparer.Compare(expectedBuffer, actual.Outputs[index], tolerance, _maxReported, name));
+                if (!actual.Outputs.TryGetValue(index, out var actualBuffer))
+                {
+                    throw new KernelTestFailedException(
+                        $"The device runner ({runner.Description}) returned no output for argument {index} ('{name}').",
+                        []);
+                }
+
+                var tolerance = _perBuffer.GetValueOrDefault(index, _tolerance);
+                reports.Add(BufferComparer.Compare(expectedBuffer, actualBuffer, tolerance, _maxReported, name));
             }
 
             var failed = reports.Where(r => !r.IsMatch).ToList();
@@ -204,6 +230,22 @@ public sealed class KernelTestBuilder
             if (ownsRunner)
             {
                 runner.Dispose();
+            }
+        }
+    }
+
+    private void ValidatePerBufferTolerances()
+    {
+        foreach (var index in _perBuffer.Keys.OrderBy(i => i))
+        {
+            if (index < 0 || index >= _args.Length)
+            {
+                throw new InvalidOperationException($"WithTolerance({index}, ...) refers to argument {index}, but the kernel has {_args.Length} arguments.");
+            }
+
+            if (!_args[index].IsComparedOutput)
+            {
+                throw new InvalidOperationException($"WithTolerance({index}, ...) refers to argument {index} ('{_args[index].DisplayName(index)}'), which is not an output buffer and is never compared.");
             }
         }
     }
