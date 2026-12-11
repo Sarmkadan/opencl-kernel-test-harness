@@ -132,6 +132,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
             return false;
         }
 
+        var created = false;
         try
         {
             var skipped = new List<string>();
@@ -155,6 +156,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
             }
 
             runner = new OpenClRunner(cl, pick.Device, pick.Platform, pick.Name, pick.Kind);
+            created = true;
             reason = string.Empty;
             return true;
         }
@@ -162,6 +164,14 @@ public sealed unsafe class OpenClRunner : KernelRunner
         {
             reason = $"OpenCL initialisation failed: {ex.Message}";
             return false;
+        }
+        finally
+        {
+            // The runner owns the native library handle only once it exists; every other exit releases it here.
+            if (!created)
+            {
+                cl.Dispose();
+            }
         }
     }
 

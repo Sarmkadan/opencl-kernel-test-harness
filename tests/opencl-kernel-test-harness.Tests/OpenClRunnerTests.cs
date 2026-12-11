@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenClKernelTestHarness;
 
 namespace OpenClKernelTestHarness.Tests;
@@ -199,6 +200,54 @@ public class OpenClRunnerTests
         var ok = OpenClRunner.TryCreate(out _, out var reason, new OpenClDeviceOptions { PlatformNameContains = "no-such-platform-xyz" });
         Assert.False(ok);
         Assert.False(string.IsNullOrEmpty(reason));
+    }
+
+    [SkippableFact]
+    public void TryCreate_WithMissingPlatform_ReturnsReasonAndNullRunnerSemantics()
+    {
+        Skip.IfNot(OpenClEnvironment.IsAvailable, OpenClEnvironment.UnavailableReason);
+        var options = new OpenClDeviceOptions { PlatformNameContains = "no-such-platform-xyz" };
+
+        var first = OpenClRunner.TryCreate(out var runner1, out var reason1, options);
+        var second = OpenClRunner.TryCreate(out var runner2, out var reason2, options);
+
+        Assert.False(first);
+        Assert.False(second);
+        Assert.Null(runner1);
+        Assert.Null(runner2);
+        Assert.False(string.IsNullOrEmpty(reason1));
+        Assert.Equal(reason1, reason2);
+    }
+
+    [SkippableFact]
+    public void TryCreate_RepeatedFailures_DoNotLeakNativeLibraryHandles()
+    {
+        Skip.IfNot(OpenClEnvironment.IsAvailable, OpenClEnvironment.UnavailableReason);
+        var options = new OpenClDeviceOptions { PlatformNameContains = "no-such-platform-xyz" };
+        OpenClRunner.TryCreate(out _, out _, options);
+
+        var memoryBefore = StableTotalMemory();
+        using var processBefore = Process.GetCurrentProcess();
+        var handlesBefore = processBefore.HandleCount;
+
+        for (var i = 0; i < 200; i++)
+        {
+            Assert.False(OpenClRunner.TryCreate(out _, out _, options));
+        }
+
+        var memoryGrowth = StableTotalMemory() - memoryBefore;
+        using var processAfter = Process.GetCurrentProcess();
+        var handleGrowth = processAfter.HandleCount - handlesBefore;
+        Assert.True(memoryGrowth < 5L * 1024 * 1024, $"managed memory grew by {memoryGrowth} bytes");
+        Assert.True(handleGrowth < 50, $"process handle count grew by {handleGrowth}");
+    }
+
+    private static long StableTotalMemory()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        return GC.GetTotalMemory(true);
     }
 
     [SkippableFact]
