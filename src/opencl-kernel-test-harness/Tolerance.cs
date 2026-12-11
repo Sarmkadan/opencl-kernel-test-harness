@@ -11,43 +11,51 @@ public sealed record Tolerance
     /// <summary>Exact equality.</summary>
     public static Tolerance Exact { get; } = new();
 
+    private double? _absolute;
+    private double? _relative;
+    private long? _maxUlps;
+
     /// <summary>Gets the maximum absolute difference, if any.</summary>
-    public double? Absolute { get; init; }
+    public double? Absolute
+    {
+        get => _absolute;
+        init => _absolute = NonNegative(value, nameof(Absolute));
+    }
 
     /// <summary>Gets the maximum difference relative to the larger magnitude of the pair, if any.</summary>
-    public double? Relative { get; init; }
+    public double? Relative
+    {
+        get => _relative;
+        init => _relative = NonNegative(value, nameof(Relative));
+    }
 
     /// <summary>Gets the maximum distance in units in the last place, if any.</summary>
-    public long? MaxUlps { get; init; }
+    public long? MaxUlps
+    {
+        get => _maxUlps;
+        init => _maxUlps = NonNegative(value, nameof(MaxUlps));
+    }
 
     /// <summary>Gets a value indicating whether two NaNs compare equal. Defaults to <c>true</c>.</summary>
     public bool NaNEqualsNaN { get; init; } = true;
 
     /// <summary>Creates an absolute tolerance.</summary>
-    public static Tolerance Abs(double epsilon) => new() { Absolute = NonNegative(epsilon) };
+    public static Tolerance Abs(double epsilon) => new() { Absolute = epsilon };
 
     /// <summary>Creates a relative tolerance.</summary>
-    public static Tolerance Rel(double fraction) => new() { Relative = NonNegative(fraction) };
+    public static Tolerance Rel(double fraction) => new() { Relative = fraction };
 
     /// <summary>Creates a ULP tolerance.</summary>
-    public static Tolerance Ulps(long ulps)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(ulps);
-        return new() { MaxUlps = ulps };
-    }
+    public static Tolerance Ulps(long ulps) => new() { MaxUlps = ulps };
 
     /// <summary>Adds an absolute criterion (useful near zero where ULP and relative checks are too strict).</summary>
-    public Tolerance OrAbs(double epsilon) => this with { Absolute = NonNegative(epsilon) };
+    public Tolerance OrAbs(double epsilon) => this with { Absolute = epsilon };
 
     /// <summary>Adds a relative criterion.</summary>
-    public Tolerance OrRel(double fraction) => this with { Relative = NonNegative(fraction) };
+    public Tolerance OrRel(double fraction) => this with { Relative = fraction };
 
     /// <summary>Adds a ULP criterion.</summary>
-    public Tolerance OrUlps(long ulps)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(ulps);
-        return this with { MaxUlps = ulps };
-    }
+    public Tolerance OrUlps(long ulps) => this with { MaxUlps = ulps };
 
     /// <summary>Decides whether a pair of values matches, given their pre-computed ULP distance.</summary>
     internal bool Accepts(double expected, double actual, long ulpDistance)
@@ -131,11 +139,22 @@ public sealed record Tolerance
     private static bool WithinThreshold(long distance, double threshold) =>
         threshold >= long.MaxValue || distance <= (long)Math.Floor(threshold);
 
-    private static double NonNegative(double value)
+    // Shared by every route that builds a tolerance (factories, `with`, object initializers): null means "no criterion".
+    private static double? NonNegative(double? value, string name)
     {
-        if (double.IsNaN(value) || value < 0)
+        if (value is { } v && (double.IsNaN(v) || v < 0))
         {
-            throw new ArgumentOutOfRangeException(nameof(value), "Tolerances must be non-negative numbers.");
+            throw new ArgumentOutOfRangeException(name, "Tolerances must be non-negative numbers.");
+        }
+
+        return value;
+    }
+
+    private static long? NonNegative(long? value, string name)
+    {
+        if (value is { } v && v < 0)
+        {
+            throw new ArgumentOutOfRangeException(name, "Tolerances must be non-negative numbers.");
         }
 
         return value;

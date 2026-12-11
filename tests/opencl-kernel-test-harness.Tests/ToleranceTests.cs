@@ -107,4 +107,28 @@ public class ToleranceTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Tolerance.Rel(double.NaN));
         Assert.Throws<ArgumentOutOfRangeException>(() => Tolerance.Ulps(-1));
     }
+
+    [Fact]
+    public void With_Expression_RejectsNaNAbsolute()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Tolerance.Exact with { Absolute = double.NaN });
+    }
+
+    [Fact]
+    public void With_Expression_RejectsNegativeUlps()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Tolerance.Exact with { MaxUlps = -5 });
+    }
+
+    [Fact]
+    public void With_Expression_AcceptsNullToClearCriterion()
+    {
+        Assert.Equal(Tolerance.Exact, Tolerance.Abs(1) with { Absolute = null });
+    }
+
+    [Fact]
+    public void ObjectInitializer_RejectsNegativeRelative()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Tolerance { Relative = -0.1 });
+    }
 }
