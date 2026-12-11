@@ -71,18 +71,26 @@ public static partial class BuildLogParser
 
             if (m.Success)
             {
-                var programLine = int.Parse(m.Groups["line"].Value, CultureInfo.InvariantCulture);
-                var col = m.Groups["col"].Success ? int.Parse(m.Groups["col"].Value, CultureInfo.InvariantCulture) : 0;
-                var line = programLine - spec.PreludeLineCount;
+                var line = 0;
+                var col = 0;
                 string? text = null;
-                if (line >= 1 && line <= sourceLines.Length)
+                if (int.TryParse(m.Groups["line"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var programLine))
                 {
-                    text = sourceLines[line - 1];
-                }
-                else
-                {
-                    line = 0;
-                    col = 0;
+                    line = programLine - spec.PreludeLineCount;
+                    if (m.Groups["col"].Success)
+                    {
+                        _ = int.TryParse(m.Groups["col"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out col);
+                    }
+
+                    if (line >= 1 && line <= sourceLines.Length)
+                    {
+                        text = sourceLines[line - 1];
+                    }
+                    else
+                    {
+                        line = 0;
+                        col = 0;
+                    }
                 }
 
                 result.Add(new CompileDiagnostic(ParseSeverity(m.Groups["sev"].Value), line, col, m.Groups["msg"].Value.Trim(), text));
@@ -106,11 +114,12 @@ public static partial class BuildLogParser
         _ => DiagnosticSeverity.Note,
     };
 
-    [GeneratedRegex(@"^\s*(?<file>[^:\r\n]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<sev>fatal error|error|warning|note):\s*(?<msg>.*)$", RegexOptions.IgnoreCase)]
+    // The optional drive prefix lets Windows paths such as "C:\tmp\k.cl" keep their colon.
+    [GeneratedRegex(@"^\s*(?<file>(?:[A-Za-z]:)?[^:\r\n]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<sev>fatal error|error|warning|note):\s*(?<msg>.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex LocatedDiagnostic();
 
     // POCL prefixes the severity: "error: /tmp/kcache/tempfile.cl:4:12: message".
-    [GeneratedRegex(@"^\s*(?<sev>fatal error|error|warning|note):\s*(?<file>[^:\r\n]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<msg>.*)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\s*(?<sev>fatal error|error|warning|note):\s*(?<file>(?:[A-Za-z]:)?[^:\r\n]*?):(?<line>\d+):(?:(?<col>\d+):)?\s*(?<msg>.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex SeverityFirstDiagnostic();
 
     [GeneratedRegex(@"^\s*(?<sev>fatal error|error|warning):\s*(?<msg>.+)$", RegexOptions.IgnoreCase)]

@@ -75,4 +75,80 @@ public class BuildLogParserTests
         Assert.Contains("k.cl(3,12): error: use of undeclared identifier", ex.Message);
         Assert.Single(ex.Diagnostics);
     }
+
+    [Fact]
+    public void ParsesWindowsDriveLetterPath()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        var d = Assert.Single(BuildLogParser.Parse(@"C:\Users\me\k.cl:3:12: error: boom", spec));
+
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Equal(3, d.Line);
+        Assert.Equal(12, d.Column);
+        Assert.Equal("boom", d.Message);
+        Assert.Equal("    a[0] = undefined_thing;", d.SourceLine);
+    }
+
+    [Fact]
+    public void ParsesPoclSeverityFirst_WithDriveLetter()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        var d = Assert.Single(BuildLogParser.Parse(@"error: C:\tmp\tempfile.cl:3:12: boom", spec));
+
+        Assert.Equal(3, d.Line);
+        Assert.Equal(12, d.Column);
+        Assert.Equal("boom", d.Message);
+    }
+
+    [Fact]
+    public void HugeLineNumber_DoesNotThrow()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        var d = Assert.Single(BuildLogParser.Parse("k.cl:99999999999:1: error: x", spec));
+
+        Assert.Equal(DiagnosticSeverity.Error, d.Severity);
+        Assert.Equal(0, d.Line);
+        Assert.Contains("x", d.Message);
+    }
+
+    [Fact]
+    public void HugeColumn_BecomesZero()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        var d = Assert.Single(BuildLogParser.Parse("k.cl:3:99999999999: error: x", spec));
+
+        Assert.Equal(3, d.Line);
+        Assert.Equal(0, d.Column);
+    }
+
+    [Fact]
+    public void Parse_NeverThrows_OnRandomInput()
+    {
+        var spec = new KernelSpec(Source, "k", []);
+        const string alphabet = "abc:0123456789 \n\r<>/\\.errorwarningnote";
+        var rnd = new Random(1234);
+        for (var i = 0; i < 2000; i++)
+        {
+            var chars = new char[rnd.Next(0, 201)];
+            for (var j = 0; j < chars.Length; j++)
+            {
+                chars[j] = alphabet[rnd.Next(alphabet.Length)];
+            }
+
+            var ds = BuildLogParser.Parse(new string(chars), spec);
+            foreach (var d in ds)
+            {
+                Assert.True(d.Line >= 0);
+                Assert.True(d.Column >= 0);
+            }
+        }
+    }
+
+    [Fact]
+    public void KernelBuildException_SurvivesMalformedLog()
+    {
+        var spec = new KernelSpec(Source, "k", []) { SourceName = "k.cl" };
+        var ex = Record.Exception(() => new KernelBuildException(spec, "k.cl:99999999999:1: error: x", -11));
+        Assert.Null(ex);
+    }
 }
