@@ -126,6 +126,11 @@ public sealed unsafe class OpenClRunner : KernelRunner
             reason = $"OpenCL runtime not found: {ex.Message}";
             return false;
         }
+        catch (Exception ex) when (ex is BadImageFormatException or TypeInitializationException)
+        {
+            reason = $"OpenCL runtime not usable: {ex.Message}";
+            return false;
+        }
 
         try
         {
