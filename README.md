@@ -82,6 +82,7 @@ Device selection: `OpenClRunner.Create(new OpenClDeviceOptions { Preferred = Ope
 
 - The reference runner executes work-items one after another (or with `Parallel.For`). It has no barriers and no `__local` memory, so it cannot model kernels that cooperate inside a work-group.
 - Vector types (`float4` and so on) must be passed as flat scalar buffers.
+- When `NDRange` has no local size, the OpenCL device runner chooses one for the device and kernel, and the reference uses that same size in `ShouldMatch`. Calling `Run` on a runner directly still passes the local size through unchanged.
 
 ## Roadmap
 

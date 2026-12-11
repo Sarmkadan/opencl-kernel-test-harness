@@ -164,6 +164,92 @@ public sealed unsafe class OpenClRunner : KernelRunner
     protected override KernelRunResult RunCore(KernelSpec spec, NDRange range) => RunCore(spec, range, CancellationToken.None);
 
     /// <summary>
+    /// Replaces an implicit work-group size with one this device and kernel accept, chosen by <see cref="SelectLocalSize"/>.
+    /// A range that already has a local size is returned unchanged.
+    /// </summary>
+    /// <exception cref="KernelBuildException">The program does not build for this device.</exception>
+    internal override NDRange ResolveRange(KernelSpec spec, NDRange range)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (range.Local is not null)
+        {
+            return range;
+        }
+
+        var program = BuildProgram(spec);
+        nint kernel = 0;
+        try
+        {
+            int err;
+            kernel = _cl.CreateKernel(program, spec.EntryPoint, &err);
+            if (err != 0)
+            {
+                throw new KernelBuildException(spec, $"error: kernel '{spec.EntryPoint}' not found in program (clCreateKernel error {err})", err);
+            }
+
+            nuint kernelMax;
+            Check(_cl.GetKernelWorkGroupInfo(kernel, _device, KernelWorkGroupInfo.WorkGroupSize, (nuint)sizeof(nuint), &kernelMax, null), "clGetKernelWorkGroupInfo");
+            var local = SelectLocalSize(range.Global, QueryMaxWorkItemSizes(), (long)kernelMax);
+            return range.WithLocal(local);
+        }
+        finally
+        {
+            if (kernel != 0)
+            {
+                _cl.ReleaseKernel(kernel);
+            }
+
+            _cl.ReleaseProgram(program);
+        }
+    }
+
+    private long[] QueryMaxWorkItemSizes()
+    {
+        nuint size;
+        Check(_cl.GetDeviceInfo(_device, DeviceInfo.MaxWorkItemSizes, 0, null, &size), "clGetDeviceInfo");
+        var sizes = new nuint[(int)size / sizeof(nuint)];
+        fixed (nuint* p = sizes)
+        {
+            Check(_cl.GetDeviceInfo(_device, DeviceInfo.MaxWorkItemSizes, size, p, null), "clGetDeviceInfo");
+        }
+
+        return sizes.Select(s => (long)s).ToArray();
+    }
+
+    /// <summary>
+    /// Chooses a work-group size for <paramref name="global"/>: per dimension the largest divisor of the global size that
+    /// does not exceed that dimension's device limit, with the product of all dimensions kept within <paramref name="maxTotal"/>.
+    /// A dimension without a device limit entry is limited to 1.
+    /// </summary>
+    internal static long[] SelectLocalSize(IReadOnlyList<long> global, IReadOnlyList<long> maxPerDimension, long maxTotal)
+    {
+        var local = new long[global.Count];
+        var budget = maxTotal;
+        for (var d = 0; d < global.Count; d++)
+        {
+            var perDimension = d < maxPerDimension.Count ? maxPerDimension[d] : 1;
+            local[d] = LargestDivisorAtMost(global[d], Math.Min(perDimension, budget));
+            budget /= local[d];
+        }
+
+        return local;
+    }
+
+    /// <summary>Returns the largest divisor of <paramref name="n"/> that is at most <paramref name="limit"/>, or 1 when none exists.</summary>
+    internal static long LargestDivisorAtMost(long n, long limit)
+    {
+        for (var d = Math.Min(n, limit); d > 1; d--)
+        {
+            if (n % d == 0)
+            {
+                return d;
+            }
+        }
+
+        return 1;
+    }
+
+    /// <summary>
     /// Enqueues the kernel and the output reads without blocking, then polls their event status until they complete.
     /// The token is polled while the device is busy; if it is cancelled first, <see cref="IsFaulted"/> becomes
     /// <see langword="true"/> and a <see cref="KernelTestFailedException"/> is thrown.

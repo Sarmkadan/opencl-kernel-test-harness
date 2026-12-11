@@ -200,4 +200,45 @@ public class OpenClRunnerTests
         Assert.False(ok);
         Assert.False(string.IsNullOrEmpty(reason));
     }
+
+    [SkippableFact]
+    public void ImplicitLocalSize_IsSharedWithReference()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global int* o){ o[get_global_id(0)] = (int)get_local_size(0) * 1000 + (int)get_group_id(0); }";
+        var reports = KernelTest.For(src)
+            .WithArgs(BufferArg.Out<int>(256))
+            .Range(NDRange.Of(256))
+            .On(runner)
+            .ShouldMatch((item, args) =>
+                args.Buffer<int>(0)[item.X] = ((int)item.LocalSize(0) * 1000) + (int)item.GroupId(0));
+
+        Assert.True(reports[0].IsMatch);
+    }
+
+    [SkippableFact]
+    public void ExplicitLocalSize_IsUnchanged()
+    {
+        using var runner = CreateRunnerOrSkip();
+        const string src = "kernel void k(global int* o){ o[get_global_id(0)] = (int)get_local_size(0); }";
+        var spec = KernelTest.For(src).WithArgs(BufferArg.Out<int>(64)).BuildSpec();
+        var range = NDRange.Of(64).WithLocal(16);
+
+        Assert.Equal(range, runner.ResolveRange(spec, range));
+    }
+
+    [Fact]
+    public void LargestDivisorAtMost_PicksLargestDivisorWithinLimit()
+    {
+        Assert.Equal(50, OpenClRunner.LargestDivisorAtMost(100, 64));
+        Assert.Equal(1, OpenClRunner.LargestDivisorAtMost(97, 64));
+    }
+
+    [Fact]
+    public void SelectLocalSize_KeepsProductWithinKernelLimit()
+    {
+        var local = OpenClRunner.SelectLocalSize([64, 64], [1024, 1024], 256);
+
+        Assert.Equal([64L, 4L], local);
+    }
 }

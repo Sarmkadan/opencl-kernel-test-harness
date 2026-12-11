@@ -32,6 +32,12 @@ public abstract class KernelRunner : IDisposable
     /// </summary>
     protected virtual KernelRunResult RunCore(KernelSpec spec, NDRange range, CancellationToken cancellationToken) => RunCore(spec, range);
 
+    /// <summary>
+    /// Returns the range this runner executes for <paramref name="range"/>. The default returns it unchanged. A runner
+    /// that picks an implicit work-group size itself overrides this to fix that size, so other runners can use the same one.
+    /// </summary>
+    internal virtual NDRange ResolveRange(KernelSpec spec, NDRange range) => range;
+
     /// <inheritdoc />
     public void Dispose()
     {

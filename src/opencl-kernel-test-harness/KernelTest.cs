@@ -183,8 +183,9 @@ public sealed class KernelTestBuilder
         var runner = _runner ?? OpenClRunner.Create();
         try
         {
-            var expected = Execute(reference, spec, range, "reference", _timeout);
-            var actual = Execute(runner, spec, range, "device", _timeout);
+            var effective = ResolveRange(runner, spec, range);
+            var expected = Execute(reference, spec, effective, "reference", _timeout);
+            var actual = Execute(runner, spec, effective, "device", _timeout);
             foreach (var index in actual.Outputs.Keys.OrderBy(i => i))
             {
                 if (!expected.Outputs.ContainsKey(index))
@@ -247,6 +248,22 @@ public sealed class KernelTestBuilder
             {
                 throw new InvalidOperationException($"WithTolerance({index}, ...) refers to argument {index} ('{_args[index].DisplayName(index)}'), which is not an output buffer and is never compared.");
             }
+        }
+    }
+
+    private static NDRange ResolveRange(KernelRunner runner, KernelSpec spec, NDRange range)
+    {
+        try
+        {
+            return runner.ResolveRange(spec, range);
+        }
+        catch (KernelBuildException ex)
+        {
+            throw new KernelTestFailedException(ex.Message, [], ex);
+        }
+        catch (Exception ex) when (ex is OpenClException or IndexOutOfRangeException or InvalidOperationException or ArgumentException)
+        {
+            throw new KernelTestFailedException($"The device runner ({runner.Description}) failed: {ex.Message}", [], ex);
         }
     }
 
