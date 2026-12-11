@@ -104,13 +104,118 @@ public sealed partial record KernelSpec
         return KernelDeclaration().Matches(StripComments(source)).Select(m => m.Groups["name"].Value).ToList();
     }
 
-    private static string StripComments(string source) => Comments().Replace(source, " ");
+    /// <summary>
+    /// Masks everything that cannot hold a kernel declaration: comments, string and character literals (their contents
+    /// only) and the lines of <c>#if 0</c> regions. Masked text becomes spaces or is dropped line-wise, so kernels keep
+    /// their order.
+    /// </summary>
+    private static string StripComments(string source) => RemoveDisabledBlocks(MaskCommentsAndLiterals(source));
 
-    [GeneratedRegex(@"\b(?:__kernel|kernel)\s+(?:__attribute__\s*\(\(.*?\)\)\s*)?void\s+(?<name>[A-Za-z_]\w*)\s*\(", RegexOptions.Singleline)]
+    private static string MaskCommentsAndLiterals(string source)
+    {
+        var sb = new StringBuilder(source);
+        var i = 0;
+        while (i < source.Length)
+        {
+            var c = source[i];
+            var next = i + 1 < source.Length ? source[i + 1] : '\0';
+            if (c == '/' && next == '/')
+            {
+                var end = source.IndexOf('\n', i);
+                end = end < 0 ? source.Length : end;
+                Blank(sb, i, end);
+                i = end;
+            }
+            else if (c == '/' && next == '*')
+            {
+                var close = source.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                var end = close < 0 ? source.Length : close + 2;
+                Blank(sb, i, end);
+                i = end;
+            }
+            else if (c == '"' || c == '\'')
+            {
+                // Literals end at the matching quote or at the line end (an unterminated literal is invalid C).
+                var j = i + 1;
+                while (j < source.Length && source[j] != c && source[j] != '\n')
+                {
+                    j += source[j] == '\\' && j + 1 < source.Length && source[j + 1] != '\n' ? 2 : 1;
+                }
+
+                Blank(sb, i + 1, Math.Min(j, source.Length));
+                i = j < source.Length && source[j] == c ? j + 1 : j;
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static void Blank(StringBuilder sb, int start, int end)
+    {
+        for (var k = start; k < end; k++)
+        {
+            if (sb[k] != '\n')
+            {
+                sb[k] = ' ';
+            }
+        }
+    }
+
+    private static string RemoveDisabledBlocks(string text)
+    {
+        var lines = text.Split('\n');
+        var disabledDepth = -1; // -1: live code; otherwise nesting depth inside an '#if 0' region
+        for (var n = 0; n < lines.Length; n++)
+        {
+            var line = lines[n];
+            if (disabledDepth < 0)
+            {
+                if (IfZeroDirective().IsMatch(line))
+                {
+                    disabledDepth = 0;
+                    lines[n] = string.Empty;
+                }
+
+                continue;
+            }
+
+            lines[n] = string.Empty;
+            if (ConditionalOpenDirective().IsMatch(line))
+            {
+                disabledDepth++;
+            }
+            else if (EndifDirective().IsMatch(line))
+            {
+                disabledDepth = disabledDepth == 0 ? -1 : disabledDepth - 1;
+            }
+            else if (ElseDirective().IsMatch(line) && disabledDepth == 0)
+            {
+                // The #else/#elif branch of an '#if 0' is live; it is not evaluated further.
+                disabledDepth = -1;
+            }
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    [GeneratedRegex(@"\b(?:__kernel|kernel)\s+(?:__attribute__\s*\(\(.*?\)\)\s*)*void\s+(?:__attribute__\s*\(\(.*?\)\)\s*)*(?<name>[A-Za-z_]\w*)\s*\(", RegexOptions.Singleline)]
     private static partial Regex KernelDeclaration();
 
-    [GeneratedRegex(@"/\*.*?\*/|//[^\n]*", RegexOptions.Singleline)]
-    private static partial Regex Comments();
+    [GeneratedRegex(@"\A\s*#\s*if\s+0\s*\z")]
+    private static partial Regex IfZeroDirective();
+
+    [GeneratedRegex(@"\A\s*#\s*(?:if|ifdef|ifndef)\b")]
+    private static partial Regex ConditionalOpenDirective();
+
+    [GeneratedRegex(@"\A\s*#\s*endif\b")]
+    private static partial Regex EndifDirective();
+
+    [GeneratedRegex(@"\A\s*#\s*(?:else|elif)\b")]
+    private static partial Regex ElseDirective();
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*(\([A-Za-z0-9_, \t.]*\))?\z")]
     private static partial Regex DefineName();
