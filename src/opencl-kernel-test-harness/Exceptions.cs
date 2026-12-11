@@ -5,11 +5,17 @@ namespace OpenClKernelTestHarness;
 /// </summary>
 public sealed class KernelBuildException : Exception
 {
+    /// <summary>Maximum number of parsed errors listed in <see cref="Exception.Message"/>; the rest are summarised as a count.</summary>
+    public const int MaxErrorsInMessage = 20;
+
+    /// <summary>Maximum number of characters of the raw log included in <see cref="Exception.Message"/> when no errors were parsed.</summary>
+    public const int MaxRawLogCharsInMessage = 4000;
+
     /// <summary>Initializes a new instance of the <see cref="KernelBuildException"/> class.</summary>
     public KernelBuildException(KernelSpec spec, string buildLog, int errorCode)
         : base(BuildMessage(spec, buildLog, errorCode, out var diagnostics))
     {
-        BuildLog = buildLog;
+        BuildLog = buildLog ?? string.Empty;
         ErrorCode = errorCode;
         Diagnostics = diagnostics;
     }
@@ -26,15 +32,34 @@ public sealed class KernelBuildException : Exception
     private static string BuildMessage(KernelSpec spec, string log, int code, out IReadOnlyList<CompileDiagnostic> diagnostics)
     {
         ArgumentNullException.ThrowIfNull(spec);
+        log ??= string.Empty;
         diagnostics = BuildLogParser.Parse(log, spec);
         var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         var header = $"Kernel '{spec.EntryPoint}' failed to build with {OpenClErrorNames.Describe(code)}.";
         if (errors.Count == 0)
         {
-            return string.IsNullOrWhiteSpace(log) ? header : header + "\n" + log.Trim();
+            if (string.IsNullOrWhiteSpace(log))
+            {
+                return header;
+            }
+
+            var trimmed = log.Trim();
+            if (trimmed.Length <= MaxRawLogCharsInMessage)
+            {
+                return header + "\n" + trimmed;
+            }
+
+            return header + "\n" + trimmed[..MaxRawLogCharsInMessage]
+                + $"\n... ({trimmed.Length - MaxRawLogCharsInMessage} more characters, see KernelBuildException.BuildLog)";
         }
 
-        return header + "\n" + string.Join("\n", errors.Select(d => d.Format(spec.SourceName)));
+        var lines = errors.Take(MaxErrorsInMessage).Select(d => d.Format(spec.SourceName)).ToList();
+        if (errors.Count > MaxErrorsInMessage)
+        {
+            lines.Add($"... and {errors.Count - MaxErrorsInMessage} more errors (see KernelBuildException.BuildLog).");
+        }
+
+        return header + "\n" + string.Join("\n", lines);
     }
 }
 
