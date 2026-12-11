@@ -120,10 +120,11 @@ public sealed unsafe class OpenClRunner : KernelRunner
 
         try
         {
-            var candidates = EnumerateDevices(cl, options.PlatformNameContains);
+            var skipped = new List<string>();
+            var candidates = EnumerateDevices(cl, options.PlatformNameContains, skipped);
             if (candidates.Count == 0)
             {
-                reason = "No OpenCL devices found" + (options.PlatformNameContains is null ? "." : $" on platforms matching '{options.PlatformNameContains}'.");
+                reason = "No OpenCL devices found" + (options.PlatformNameContains is null ? "." : $" on platforms matching '{options.PlatformNameContains}'.") + SkippedSuffix(skipped);
                 return false;
             }
 
@@ -135,7 +136,7 @@ public sealed unsafe class OpenClRunner : KernelRunner
 
             if (pick.Device == 0)
             {
-                reason = $"No OpenCL {options.Preferred} device found (available: {string.Join(", ", candidates.Select(c => $"{c.Kind} '{c.Name}'"))}).";
+                reason = $"No OpenCL {options.Preferred} device found (available: {string.Join(", ", candidates.Select(c => $"{c.Kind} '{c.Name}'"))}).{SkippedSuffix(skipped)}";
                 return false;
             }
 
@@ -406,14 +407,13 @@ public sealed unsafe class OpenClRunner : KernelRunner
     private static byte[] ScalarBytes(KernelArg arg)
         => arg.GetScalarBytes() ?? throw new NotSupportedException($"Unsupported argument type {arg.GetType().Name}.");
 
-    private static List<(nint Device, string Platform, string Name, OpenClDeviceKind Kind)> EnumerateDevices(CL cl, string? platformFilter)
+    private static List<(nint Device, string Platform, string Name, OpenClDeviceKind Kind)> EnumerateDevices(CL cl, string? platformFilter, List<string> skipped)
     {
-        var result = new List<(nint, string, string, OpenClDeviceKind)>();
         uint numPlatforms;
         var err = cl.GetPlatformIDs(0, null, &numPlatforms);
         if (err != 0 || numPlatforms == 0)
         {
-            return result;
+            return new();
         }
 
         var platforms = new nint[numPlatforms];
@@ -422,39 +422,104 @@ public sealed unsafe class OpenClRunner : KernelRunner
             Check(cl.GetPlatformIDs(numPlatforms, pp, null), "clGetPlatformIDs");
         }
 
-        foreach (var platform in platforms)
+        return CollectDevices(
+            platforms,
+            platform => GetPlatformString(cl, platform, PlatformInfo.Name),
+            platform => QueryDeviceIds(cl, platform),
+            device => DescribeDevice(cl, device),
+            platformFilter,
+            skipped);
+    }
+
+    /// <summary>
+    /// Collects usable devices from the given platforms. A platform or device whose queries throw
+    /// <see cref="OpenClException"/> is recorded in <paramref name="skipped"/> and the walk continues;
+    /// devices reporting themselves unavailable are skipped the same way.
+    /// </summary>
+    internal static List<(nint Device, string Platform, string Name, OpenClDeviceKind Kind)> CollectDevices(
+        IReadOnlyList<nint> platforms,
+        Func<nint, string> platformName,
+        Func<nint, IReadOnlyList<nint>> devicesOf,
+        Func<nint, (string Name, OpenClDeviceKind Kind, bool Available)> describe,
+        string? platformFilter,
+        List<string> skipped)
+    {
+        var result = new List<(nint Device, string Platform, string Name, OpenClDeviceKind Kind)>();
+        for (var p = 0; p < platforms.Count; p++)
         {
-            var pname = GetPlatformString(cl, platform, PlatformInfo.Name);
-            if (platformFilter is not null && !pname.Contains(platformFilter, StringComparison.OrdinalIgnoreCase))
+            string pname;
+            IReadOnlyList<nint> devices;
+            try
             {
+                pname = platformName(platforms[p]);
+                if (platformFilter is not null && !pname.Contains(platformFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                devices = devicesOf(platforms[p]);
+            }
+            catch (OpenClException ex)
+            {
+                skipped.Add($"platform #{p + 1}: {ex.Message}");
                 continue;
             }
 
-            uint numDevices;
-            if (cl.GetDeviceIDs(platform, DeviceType.All, 0, null, &numDevices) != 0 || numDevices == 0)
+            for (var d = 0; d < devices.Count; d++)
             {
-                continue;
-            }
+                try
+                {
+                    var (name, kind, available) = describe(devices[d]);
+                    if (!available)
+                    {
+                        skipped.Add($"device '{name}' on '{pname}': not available");
+                        continue;
+                    }
 
-            var devices = new nint[numDevices];
-            fixed (nint* pd = devices)
-            {
-                Check(cl.GetDeviceIDs(platform, DeviceType.All, numDevices, pd, null), "clGetDeviceIDs");
-            }
-
-            foreach (var device in devices)
-            {
-                DeviceType type;
-                Check(cl.GetDeviceInfo(device, DeviceInfo.Type, (nuint)sizeof(DeviceType), &type, null), "clGetDeviceInfo");
-                var kind = type.HasFlag(DeviceType.Gpu) ? OpenClDeviceKind.Gpu
-                    : type.HasFlag(DeviceType.Cpu) ? OpenClDeviceKind.Cpu
-                    : type.HasFlag(DeviceType.Accelerator) ? OpenClDeviceKind.Accelerator
-                    : OpenClDeviceKind.Any;
-                result.Add((device, pname, GetDeviceString(cl, device, DeviceInfo.Name), kind));
+                    result.Add((devices[d], pname, name, kind));
+                }
+                catch (OpenClException ex)
+                {
+                    skipped.Add($"device #{d + 1} on '{pname}': {ex.Message}");
+                }
             }
         }
 
         return result;
+    }
+
+    private static string SkippedSuffix(List<string> skipped)
+        => skipped.Count == 0 ? string.Empty : $" Skipped: {string.Join("; ", skipped)}.";
+
+    private static nint[] QueryDeviceIds(CL cl, nint platform)
+    {
+        uint numDevices;
+        if (cl.GetDeviceIDs(platform, DeviceType.All, 0, null, &numDevices) != 0 || numDevices == 0)
+        {
+            return [];
+        }
+
+        var devices = new nint[numDevices];
+        fixed (nint* pd = devices)
+        {
+            Check(cl.GetDeviceIDs(platform, DeviceType.All, numDevices, pd, null), "clGetDeviceIDs");
+        }
+
+        return devices;
+    }
+
+    private static (string Name, OpenClDeviceKind Kind, bool Available) DescribeDevice(CL cl, nint device)
+    {
+        DeviceType type;
+        Check(cl.GetDeviceInfo(device, DeviceInfo.Type, (nuint)sizeof(DeviceType), &type, null), "clGetDeviceInfo");
+        var kind = type.HasFlag(DeviceType.Gpu) ? OpenClDeviceKind.Gpu
+            : type.HasFlag(DeviceType.Cpu) ? OpenClDeviceKind.Cpu
+            : type.HasFlag(DeviceType.Accelerator) ? OpenClDeviceKind.Accelerator
+            : OpenClDeviceKind.Any;
+
+        uint available;
+        Check(cl.GetDeviceInfo(device, DeviceInfo.Available, (nuint)sizeof(uint), &available, null), "clGetDeviceInfo");
+        return (GetDeviceString(cl, device, DeviceInfo.Name), kind, available != 0);
     }
 
     private static string GetPlatformString(CL cl, nint platform, PlatformInfo info)
