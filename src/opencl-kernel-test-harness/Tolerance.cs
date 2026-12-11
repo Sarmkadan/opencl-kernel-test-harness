@@ -70,6 +70,13 @@ public sealed record Tolerance
             return true;
         }
 
+        // ULP distance is defined on the full grid, infinities included (MaxValue and +Infinity are one step apart).
+        if (MaxUlps is { } ulps && ulpDistance <= ulps)
+        {
+            return true;
+        }
+
+        // Absolute and relative differences are meaningless against an infinity (Inf - x and rel * Inf both overflow).
         if (double.IsInfinity(expected) || double.IsInfinity(actual))
         {
             return false;
@@ -81,12 +88,7 @@ public sealed record Tolerance
             return true;
         }
 
-        if (Relative is { } rel && diff <= rel * Math.Max(Math.Abs(expected), Math.Abs(actual)))
-        {
-            return true;
-        }
-
-        return MaxUlps is { } ulps && ulpDistance <= ulps;
+        return Relative is { } rel && diff <= rel * Math.Max(Math.Abs(expected), Math.Abs(actual));
     }
 
     /// <summary>
