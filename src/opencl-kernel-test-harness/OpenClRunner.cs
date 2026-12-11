@@ -39,7 +39,7 @@ public enum OpenClDeviceKind
 }
 
 /// <summary>
-/// Runs kernels on a real OpenCL device through Silk.NET.OpenCL.
+/// Runs kernels on a real OpenCL device through Silk.NET.OpenCL. A runner may be shared between threads; calls are serialized.
 /// </summary>
 public sealed unsafe class OpenClRunner : KernelRunner
 {
@@ -48,7 +48,8 @@ public sealed unsafe class OpenClRunner : KernelRunner
     private readonly nint _context;
     private readonly nint _queue;
     private readonly List<GCHandle> _orphanedPins = [];
-    private bool _disposed;
+    private readonly object _gate = new();
+    private volatile bool _disposed;
 
     /// <summary><c>CL_COMPLETE</c>: the command has finished executing.</summary>
     private const int ClComplete = 0;
@@ -185,36 +186,39 @@ public sealed unsafe class OpenClRunner : KernelRunner
     /// <exception cref="KernelBuildException">The program does not build for this device.</exception>
     internal override NDRange ResolveRange(KernelSpec spec, NDRange range)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (range.Local is not null)
+        lock (_gate)
         {
-            return range;
-        }
-
-        var program = BuildProgram(spec);
-        nint kernel = 0;
-        try
-        {
-            int err;
-            kernel = _cl.CreateKernel(program, spec.EntryPoint, &err);
-            if (err != 0)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (range.Local is not null)
             {
-                throw KernelNotFound(spec, program, err);
+                return range;
             }
 
-            nuint kernelMax;
-            Check(_cl.GetKernelWorkGroupInfo(kernel, _device, KernelWorkGroupInfo.WorkGroupSize, (nuint)sizeof(nuint), &kernelMax, null), "clGetKernelWorkGroupInfo");
-            var local = SelectLocalSize(range.Global, QueryMaxWorkItemSizes(), (long)kernelMax);
-            return range.WithLocal(local);
-        }
-        finally
-        {
-            if (kernel != 0)
+            var program = BuildProgram(spec);
+            nint kernel = 0;
+            try
             {
-                _cl.ReleaseKernel(kernel);
-            }
+                int err;
+                kernel = _cl.CreateKernel(program, spec.EntryPoint, &err);
+                if (err != 0)
+                {
+                    throw KernelNotFound(spec, program, err);
+                }
 
-            _cl.ReleaseProgram(program);
+                nuint kernelMax;
+                Check(_cl.GetKernelWorkGroupInfo(kernel, _device, KernelWorkGroupInfo.WorkGroupSize, (nuint)sizeof(nuint), &kernelMax, null), "clGetKernelWorkGroupInfo");
+                var local = SelectLocalSize(range.Global, QueryMaxWorkItemSizes(), (long)kernelMax);
+                return range.WithLocal(local);
+            }
+            finally
+            {
+                if (kernel != 0)
+                {
+                    _cl.ReleaseKernel(kernel);
+                }
+
+                _cl.ReleaseProgram(program);
+            }
         }
     }
 
@@ -272,6 +276,14 @@ public sealed unsafe class OpenClRunner : KernelRunner
     /// <exception cref="KernelTestFailedException">The deadline passed before the kernel finished; the runner is now faulted.</exception>
     /// <exception cref="InvalidOperationException">The runner is faulted from an earlier timed-out run.</exception>
     protected override KernelRunResult RunCore(KernelSpec spec, NDRange range, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return RunOnDevice(spec, range, cancellationToken);
+        }
+    }
+
+    private KernelRunResult RunOnDevice(KernelSpec spec, NDRange range, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (IsFaulted)
@@ -418,17 +430,21 @@ public sealed unsafe class OpenClRunner : KernelRunner
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
-        if (_disposed)
+        // Waits for a run in progress on another thread, so the native library is not unloaded under it.
+        lock (_gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        _cl.ReleaseCommandQueue(_queue);
-        _cl.ReleaseContext(_context);
-        if (disposing)
-        {
-            _cl.Dispose();
+            _disposed = true;
+            _cl.ReleaseCommandQueue(_queue);
+            _cl.ReleaseContext(_context);
+            if (disposing)
+            {
+                _cl.Dispose();
+            }
         }
 
         base.Dispose(disposing);
