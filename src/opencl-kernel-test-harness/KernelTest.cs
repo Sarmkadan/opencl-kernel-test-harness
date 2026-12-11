@@ -177,6 +177,15 @@ public sealed class KernelTestBuilder
             throw new InvalidOperationException("The kernel has no output buffers to compare; use BufferArg.Out or BufferArg.InOut.");
         }
 
+        for (var i = 0; i < _args.Length; i++)
+        {
+            var arg = _args[i];
+            if (arg.IsComparedOutput && !BufferComparer.IsSupportedElementType(arg.ElementType))
+            {
+                throw new InvalidOperationException($"Output buffer {arg.DisplayName(i)} (argument {i}) has element type {arg.ElementType.Name}, which cannot be compared; supported: float, double, Half, sbyte, byte, short, ushort, int, uint, long, ulong.");
+            }
+        }
+
         ValidatePerBufferTolerances();
         var spec = BuildSpec();
         var ownsRunner = _runner is null;

@@ -121,6 +121,12 @@ public static class BufferComparer
         };
     }
 
+    /// <summary>Returns <c>false</c> for enums and other unmanaged types that <see cref="Compare(Array, Array, Tolerance?, int, string)"/> cannot order.</summary>
+    internal static bool IsSupportedElementType(Type type) =>
+        type == typeof(float) || type == typeof(double) || type == typeof(Half)
+        || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong)
+        || type == typeof(short) || type == typeof(ushort) || type == typeof(sbyte) || type == typeof(byte);
+
     private static string? ExactText<T>(T value) where T : unmanaged =>
         ((IFormattable)(object)value).ToString(null, CultureInfo.InvariantCulture);
 

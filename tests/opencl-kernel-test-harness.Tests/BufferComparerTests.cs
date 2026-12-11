@@ -192,6 +192,35 @@ public class BufferComparerTests
     }
 
     [Fact]
+    public void IsSupportedElementType_MatchesCompareBehaviour()
+    {
+        Type[] samples =
+        [
+            typeof(float), typeof(double), typeof(Half), typeof(int), typeof(uint), typeof(long), typeof(ulong),
+            typeof(short), typeof(ushort), typeof(sbyte), typeof(byte),
+            typeof(char), typeof(nint), typeof(decimal),
+        ];
+        Assert.Equal(14, samples.Length);
+
+        foreach (var type in samples)
+        {
+            Array expected = Array.CreateInstance(type, 1);
+            Array actual = Array.CreateInstance(type, 1);
+            var threw = false;
+            try
+            {
+                BufferComparer.Compare(expected, actual);
+            }
+            catch (NotSupportedException)
+            {
+                threw = true;
+            }
+
+            Assert.True(BufferComparer.IsSupportedElementType(type) == !threw, $"Predicate disagrees with Compare for {type.Name}.");
+        }
+    }
+
+    [Fact]
     public void LargeLongs_AbsZero_StillMismatch()
     {
         long[] expected = [1L << 62];

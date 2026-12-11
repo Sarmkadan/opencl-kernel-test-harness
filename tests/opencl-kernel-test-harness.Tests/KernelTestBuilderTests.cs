@@ -199,4 +199,82 @@ public class KernelTestBuilderTests
         Assert.StartsWith("#define N 4\n", spec.BuildProgramText());
         Assert.Equal("s.cl", spec.SourceName);
     }
+
+    [Fact]
+    public void UnsupportedOutputType_FailsBeforeAnyRunnerStarts()
+    {
+        using var counting = new CountingRunner();
+        var builder = KernelTest.For(Saxpy)
+            .WithArgs(BufferArg.In(new char[8], "src"), BufferArg.Out<char>(8))
+            .Range(8)
+            .On(counting);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.ShouldMatch(counting));
+
+        Assert.Equal(0, counting.Runs);
+        Assert.Contains("argument 1", ex.Message);
+        Assert.Contains("Char", ex.Message);
+    }
+
+    [Fact]
+    public void UnsupportedInputType_IsStillAllowed()
+    {
+        using var device = new ReferenceRunner(WriteOneToOutput);
+        var reports = KernelTest.For(Saxpy)
+            .WithArgs(BufferArg.In(new char[4]), BufferArg.Out<int>(4))
+            .Range(4)
+            .On(device)
+            .ShouldMatch(WriteOneToOutput);
+
+        Assert.True(Assert.Single(reports).IsMatch);
+    }
+
+    [Fact]
+    public void EnumOutput_IsRejected()
+    {
+        using var counting = new CountingRunner();
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            KernelTest.For(Saxpy).WithArgs(BufferArg.Out<Color>(4, "colors")).Range(4).On(counting).ShouldMatch(counting));
+
+        Assert.Equal(0, counting.Runs);
+        Assert.Contains("colors (argument 0)", ex.Message);
+        Assert.Contains("Color", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(typeof(float))]
+    [InlineData(typeof(double))]
+    [InlineData(typeof(Half))]
+    [InlineData(typeof(sbyte))]
+    [InlineData(typeof(byte))]
+    [InlineData(typeof(short))]
+    [InlineData(typeof(ushort))]
+    [InlineData(typeof(int))]
+    [InlineData(typeof(uint))]
+    [InlineData(typeof(long))]
+    [InlineData(typeof(ulong))]
+    public void AllSupportedTypes_AreAccepted(Type type)
+    {
+        Assert.True(BufferComparer.IsSupportedElementType(type));
+    }
+
+    private enum Color : byte
+    {
+        Red,
+    }
+
+    private static void WriteOneToOutput(WorkItem item, KernelArgs args) => args.Buffer<int>(1)[item.X] = 1;
+
+    private sealed class CountingRunner : KernelRunner
+    {
+        public int Runs { get; private set; }
+
+        public override string Description => "counting";
+
+        protected override KernelRunResult RunCore(KernelSpec spec, NDRange range)
+        {
+            Runs++;
+            return new("counting", new Dictionary<int, Array>());
+        }
+    }
 }
