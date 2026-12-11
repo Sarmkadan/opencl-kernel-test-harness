@@ -50,12 +50,45 @@ public sealed class ReferenceRunner : KernelRunner
             var x = linear % sx;
             var y = linear / sx % sy;
             var z = linear / (sx * sy);
-            _kernel(new WorkItem(range, x, y, z), args);
+            try
+            {
+                _kernel(new WorkItem(range, x, y, z), args);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new ReferenceKernelException(linear, x, y, z, ex);
+            }
         }
 
         if (Parallel)
         {
-            System.Threading.Tasks.Parallel.For(0L, total, new ParallelOptions { CancellationToken = cancellationToken }, Execute);
+            ReferenceKernelException? first = null;
+            var gate = new object();
+            System.Threading.Tasks.Parallel.For(0L, total, new ParallelOptions { CancellationToken = cancellationToken }, (linear, state) =>
+            {
+                try
+                {
+                    Execute(linear);
+                }
+                catch (ReferenceKernelException ex)
+                {
+                    lock (gate)
+                    {
+                        if (first is null || ex.LinearId < first.LinearId)
+                        {
+                            first = ex;
+                        }
+                    }
+
+                    // Lower iterations are still guaranteed to run, so the lowest failing work-item is always found.
+                    state.Break();
+                }
+            });
+
+            if (first is not null)
+            {
+                throw first;
+            }
         }
         else
         {

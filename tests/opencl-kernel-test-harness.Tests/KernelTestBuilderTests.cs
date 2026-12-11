@@ -83,6 +83,17 @@ public class KernelTestBuilderTests
     }
 
     [Fact]
+    public void ParallelReferenceCrash_BecomesTestFailure()
+    {
+        using var underTest = new ReferenceRunner(SaxpyRef);
+        using var reference = new ReferenceRunner((item, args) => throw new OverflowException()) { Parallel = true };
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).Range(8).On(underTest).ShouldMatch(reference));
+        Assert.Contains("reference runner", ex.Message);
+        Assert.Contains("work-item", ex.Message);
+    }
+
+    [Fact]
     public void MisconfiguredBuilder_ThrowsBeforeRunning()
     {
         Assert.Throws<InvalidOperationException>(() => KernelTest.For(Saxpy).WithArgs(SaxpyArgs(8)).ShouldMatch(SaxpyRef));

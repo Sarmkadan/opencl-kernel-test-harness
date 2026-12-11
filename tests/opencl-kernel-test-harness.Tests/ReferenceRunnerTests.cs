@@ -65,7 +65,60 @@ public class ReferenceRunnerTests
     {
         var spec = new KernelSpec("kernel void k() {}", "k", [ScalarArg.Of(1), BufferArg.Out<int>(1)]);
         using var runner = new ReferenceRunner((_, args) => args.Buffer<int>(0)[0] = 1);
-        var ex = Assert.Throws<InvalidOperationException>(() => runner.Run(spec, NDRange.Of(1)));
-        Assert.Contains("scalar of Int32", ex.Message);
+        var ex = Assert.Throws<ReferenceKernelException>(() => runner.Run(spec, NDRange.Of(1)));
+        Assert.Contains("scalar of Int32", ex.InnerException!.Message);
+    }
+
+    [Fact]
+    public void SequentialFailure_ReportsWorkItem()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(16)]);
+        using var runner = new ReferenceRunner((item, args) =>
+        {
+            if (item.GlobalId(0) == 2 && item.GlobalId(1) == 1)
+            {
+                throw new DivideByZeroException();
+            }
+
+            args.Buffer<int>(0)[item.LinearId] = 1;
+        });
+
+        var ex = Assert.Throws<ReferenceKernelException>(() => runner.Run(spec, NDRange.Of(4, 4)));
+        Assert.Equal(2, ex.X);
+        Assert.Equal(1, ex.Y);
+        Assert.Equal(0, ex.Z);
+        Assert.Equal(6, ex.LinearId);
+        Assert.IsType<DivideByZeroException>(ex.InnerException);
+        Assert.Contains("(2, 1, 0)", ex.Message);
+    }
+
+    [Fact]
+    public void ParallelFailure_IsNotAggregate_AndPicksLowestIndex()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(10_000)]);
+        using var runner = new ReferenceRunner((item, args) =>
+        {
+            if (item.LinearId >= 5000)
+            {
+                throw new InvalidOperationException("boom");
+            }
+
+            args.Buffer<int>(0)[item.LinearId] = 1;
+        })
+        { Parallel = true };
+
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var ex = Assert.Throws<ReferenceKernelException>(() => runner.Run(spec, NDRange.Of(10_000)));
+            Assert.Equal(5000, ex.LinearId);
+        }
+    }
+
+    [Fact]
+    public void OperationCanceled_IsNotWrapped()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(4)]);
+        using var runner = new ReferenceRunner((_, _) => throw new OperationCanceledException());
+        Assert.Throws<OperationCanceledException>(() => runner.Run(spec, NDRange.Of(4)));
     }
 }

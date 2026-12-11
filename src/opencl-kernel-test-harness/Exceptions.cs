@@ -85,3 +85,32 @@ public sealed class KernelTestFailedException : Exception
     /// <summary>Gets the per-buffer comparison reports (empty when the failure happened before comparison).</summary>
     public IReadOnlyList<MismatchReport> Reports { get; }
 }
+
+/// <summary>
+/// Thrown by <see cref="ReferenceRunner"/> when the reference delegate throws for a work-item. Wraps the original exception
+/// and identifies the failing work-item. In parallel runs it is the failure with the lowest linear id.
+/// </summary>
+public sealed class ReferenceKernelException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="ReferenceKernelException"/> class.</summary>
+    public ReferenceKernelException(long linearId, long x, long y, long z, Exception inner)
+        : base(FormattableString.Invariant($"Reference kernel threw {inner.GetType().Name} at work-item ({x}, {y}, {z}) [linear {linearId}]: {inner.Message}"), inner)
+    {
+        LinearId = linearId;
+        X = x;
+        Y = y;
+        Z = z;
+    }
+
+    /// <summary>Gets the row-major index of the failing work-item over the whole range (x + y * sizeX + z * sizeX * sizeY).</summary>
+    public long LinearId { get; }
+
+    /// <summary>Gets the global x id of the failing work-item.</summary>
+    public long X { get; }
+
+    /// <summary>Gets the global y id of the failing work-item; 0 for one-dimensional ranges.</summary>
+    public long Y { get; }
+
+    /// <summary>Gets the global z id of the failing work-item; 0 for one- and two-dimensional ranges.</summary>
+    public long Z { get; }
+}
