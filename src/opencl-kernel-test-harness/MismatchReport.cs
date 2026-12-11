@@ -11,7 +11,20 @@ namespace OpenClKernelTestHarness;
 /// <param name="Actual">Value produced by the runner under test.</param>
 /// <param name="AbsoluteError">Absolute difference.</param>
 /// <param name="UlpDistance">Distance in units in the last place (saturated).</param>
-public sealed record Mismatch(long Index, double Expected, double Actual, double AbsoluteError, long UlpDistance);
+public sealed record Mismatch(long Index, double Expected, double Actual, double AbsoluteError, long UlpDistance)
+{
+    /// <summary>
+    /// Exact invariant text of the reference element, or <c>null</c> when not captured.
+    /// <see cref="MismatchReport.Format"/> falls back to <c>G9</c> of <see cref="Expected"/> when it is <c>null</c>.
+    /// </summary>
+    public string? ExpectedText { get; init; }
+
+    /// <summary>
+    /// Exact invariant text of the element produced by the runner, or <c>null</c> when not captured.
+    /// <see cref="MismatchReport.Format"/> falls back to <c>G9</c> of <see cref="Actual"/> when it is <c>null</c>.
+    /// </summary>
+    public string? ActualText { get; init; }
+}
 
 /// <summary>
 /// Result of comparing one buffer: counts, worst errors and the first N divergent indices.
@@ -85,11 +98,15 @@ public sealed class MismatchReport
         var pct = 100.0 * MismatchCount / ComparedCount;
         sb.Append(inv, $"Buffer '{BufferName}': {MismatchCount} of {ComparedCount} elements differ ({pct:F2}%) with tolerance {Tolerance}.");
         sb.Append(inv, $" Max abs error {MaxAbsoluteError:G9}, max ULP distance {FormatUlp(MaxUlpDistance)}.");
-        sb.AppendLine();
-        sb.AppendLine(inv, $"  First {FirstMismatches.Count} divergent indices:");
+        sb.Append('\n');
+        sb.Append(inv, $"  First {FirstMismatches.Count} divergent indices:");
+        sb.Append('\n');
         foreach (var m in FirstMismatches)
         {
-            sb.AppendLine(inv, $"    [{m.Index}] expected {m.Expected:G9}, actual {m.Actual:G9} (abs {m.AbsoluteError:G4}, ulps {FormatUlp(m.UlpDistance)})");
+            var expected = m.ExpectedText ?? m.Expected.ToString("G9", inv);
+            var actual = m.ActualText ?? m.Actual.ToString("G9", inv);
+            sb.Append(inv, $"    [{m.Index}] expected {expected}, actual {actual} (abs {m.AbsoluteError:G4}, ulps {FormatUlp(m.UlpDistance)})");
+            sb.Append('\n');
         }
 
         return sb.ToString().TrimEnd();

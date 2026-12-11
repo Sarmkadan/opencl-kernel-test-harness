@@ -189,4 +189,72 @@ public class BufferComparerTests
     {
         Assert.Throws<NotSupportedException>(() => BufferComparer.Compare(new char[1], new char[1]));
     }
+
+    [Fact]
+    public void LargeLongs_AbsZero_StillMismatch()
+    {
+        long[] expected = [1L << 62];
+        long[] actual = [(1L << 62) + 1];
+        var report = BufferComparer.Compare<long>(expected, actual, Tolerance.Abs(0));
+        Assert.Equal(1, report.MismatchCount);
+        Assert.Equal(1.0, report.MaxAbsoluteError);
+    }
+
+    [Fact]
+    public void LargeLongs_AbsTolerance_UsesExactDistance()
+    {
+        long[] expected = [1L << 62];
+        long[] actual = [(1L << 62) + 3];
+        Assert.True(BufferComparer.Compare<long>(expected, actual, Tolerance.Abs(3)).IsMatch);
+        Assert.False(BufferComparer.Compare<long>(expected, actual, Tolerance.Abs(2)).IsMatch);
+    }
+
+    [Fact]
+    public void ULong_MaxValueVsZero_Saturates()
+    {
+        var report = BufferComparer.Compare<ulong>([ulong.MaxValue], [0UL], Tolerance.Abs(1e18));
+        Assert.Equal(1, report.MismatchCount);
+        Assert.Equal(long.MaxValue, report.MaxUlpDistance);
+    }
+
+    [Fact]
+    public void IntReport_PrintsExactValues()
+    {
+        var report = BufferComparer.Compare<int>([1234567890], [1234567891]);
+        Assert.Contains("[0] expected 1234567890, actual 1234567891", report.Format());
+    }
+
+    [Fact]
+    public void LongReport_PrintsExactValues()
+    {
+        var report = BufferComparer.Compare<long>([long.MaxValue], [long.MaxValue - 1]);
+        Assert.Contains("expected 9223372036854775807, actual 9223372036854775806", report.Format());
+    }
+
+    [Fact]
+    public void DoubleReport_PrintsRoundTripValues()
+    {
+        var report = BufferComparer.Compare<double>([1.0], [Math.BitIncrement(1.0)]);
+        Assert.Contains("actual 1.0000000000000002", report.Format());
+    }
+
+    [Fact]
+    public void FloatReport_Unchanged()
+    {
+        var expected = new float[11];
+        var actual = new float[11];
+        expected[10] = 10f;
+        actual[10] = 11f;
+        var report = BufferComparer.Compare<float>(expected, actual);
+        Assert.Contains("[10] expected 10, actual 11", report.Format());
+    }
+
+    [Fact]
+    public void Format_UsesOnlyLineFeeds()
+    {
+        var report = BufferComparer.Compare<int>([1, 2], [3, 4]);
+        var text = report.Format();
+        Assert.Contains("\n", text);
+        Assert.DoesNotContain("\r", text);
+    }
 }

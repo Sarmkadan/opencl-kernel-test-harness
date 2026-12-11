@@ -79,6 +79,30 @@ public sealed record Tolerance
         return MaxUlps is { } ulps && ulpDistance <= ulps;
     }
 
+    /// <summary>
+    /// Decides whether an integer pair matches. <paramref name="exactDistance"/> is the exact difference of the
+    /// two values, saturated to <see cref="long.MaxValue"/>; it is compared without rounding through <see cref="double"/>.
+    /// </summary>
+    internal bool AcceptsInteger(double expected, double actual, long exactDistance)
+    {
+        if (exactDistance == 0)
+        {
+            return true;
+        }
+
+        if (Absolute is { } abs && WithinThreshold(exactDistance, abs))
+        {
+            return true;
+        }
+
+        if (Relative is { } rel && WithinThreshold(exactDistance, rel * Math.Max(Math.Abs(expected), Math.Abs(actual))))
+        {
+            return true;
+        }
+
+        return MaxUlps is { } ulps && exactDistance <= ulps;
+    }
+
     /// <inheritdoc />
     public override string ToString()
     {
@@ -100,6 +124,10 @@ public sealed record Tolerance
 
         return parts.Count == 0 ? "exact" : string.Join(" or ", parts);
     }
+
+    // An integer distance d satisfies d <= threshold exactly when d <= floor(threshold).
+    private static bool WithinThreshold(long distance, double threshold) =>
+        threshold >= long.MaxValue || distance <= (long)Math.Floor(threshold);
 
     private static double NonNegative(double value)
     {

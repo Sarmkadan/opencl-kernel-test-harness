@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace OpenClKernelTestHarness;
 
 /// <summary>
@@ -27,6 +29,7 @@ public static class BufferComparer
         }
 
         var element = ElementOps.For<T>();
+        var isInteger = typeof(T) != typeof(float) && typeof(T) != typeof(double) && typeof(T) != typeof(Half);
         var first = new List<Mismatch>();
         long count = 0;
         double maxAbs = 0;
@@ -55,20 +58,22 @@ public static class BufferComparer
                 count++;
                 if (first.Count < maxReported)
                 {
-                    first.Add(new Mismatch(i, ed, ad, double.NaN, ulp));
+                    first.Add(new Mismatch(i, ed, ad, double.NaN, ulp) { ExpectedText = ExactText(e), ActualText = ExactText(a) });
                 }
 
                 continue;
             }
 
-            var abs = Math.Abs(ed - ad);
+            // Integers: the exact distance is the absolute error, so no rounding through double is involved.
+            var abs = isInteger ? (double)ulp : Math.Abs(ed - ad);
             if (double.IsFinite(abs))
             {
                 maxAbs = Math.Max(maxAbs, abs);
             }
 
             maxUlp = Math.Max(maxUlp, ulp);
-            if (tolerance.Accepts(ed, ad, ulp))
+            var accepted = isInteger ? tolerance.AcceptsInteger(ed, ad, ulp) : tolerance.Accepts(ed, ad, ulp);
+            if (accepted)
             {
                 continue;
             }
@@ -76,7 +81,7 @@ public static class BufferComparer
             count++;
             if (first.Count < maxReported)
             {
-                first.Add(new Mismatch(i, ed, ad, abs, ulp));
+                first.Add(new Mismatch(i, ed, ad, abs, ulp) { ExpectedText = ExactText(e), ActualText = ExactText(a) });
             }
         }
 
@@ -115,6 +120,9 @@ public static class BufferComparer
             _ => throw new NotSupportedException($"Element type {expected.GetType().GetElementType()?.Name} is not supported."),
         };
     }
+
+    private static string? ExactText<T>(T value) where T : unmanaged =>
+        ((IFormattable)(object)value).ToString(null, CultureInfo.InvariantCulture);
 
     private abstract class ElementOps
     {
