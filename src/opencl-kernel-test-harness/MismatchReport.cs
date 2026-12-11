@@ -96,17 +96,21 @@ public sealed class MismatchReport
         }
 
         var pct = 100.0 * MismatchCount / ComparedCount;
-        sb.Append(inv, $"Buffer '{BufferName}': {MismatchCount} of {ComparedCount} elements differ ({pct:F2}%) with tolerance {Tolerance}.");
+        var pctText = pct >= 0.01 ? pct.ToString("F2", inv) : "<0.01";
+        sb.Append(inv, $"Buffer '{BufferName}': {MismatchCount} of {ComparedCount} elements differ ({pctText}%) with tolerance {Tolerance}.");
         sb.Append(inv, $" Max abs error {MaxAbsoluteError:G9}, max ULP distance {FormatUlp(MaxUlpDistance)}.");
-        sb.Append('\n');
-        sb.Append(inv, $"  First {FirstMismatches.Count} divergent indices:");
-        sb.Append('\n');
-        foreach (var m in FirstMismatches)
+        if (FirstMismatches.Count > 0)
         {
-            var expected = m.ExpectedText ?? m.Expected.ToString("G9", inv);
-            var actual = m.ActualText ?? m.Actual.ToString("G9", inv);
-            sb.Append(inv, $"    [{m.Index}] expected {expected}, actual {actual} (abs {m.AbsoluteError:G4}, ulps {FormatUlp(m.UlpDistance)})");
             sb.Append('\n');
+            sb.Append(inv, $"  First {FirstMismatches.Count} divergent indices:");
+            sb.Append('\n');
+            foreach (var m in FirstMismatches)
+            {
+                var expected = m.ExpectedText ?? m.Expected.ToString("G9", inv);
+                var actual = m.ActualText ?? m.Actual.ToString("G9", inv);
+                sb.Append(inv, $"    [{m.Index}] expected {expected}, actual {actual} (abs {m.AbsoluteError:G4}, ulps {FormatUlp(m.UlpDistance)})");
+                sb.Append('\n');
+            }
         }
 
         return sb.ToString().TrimEnd();
