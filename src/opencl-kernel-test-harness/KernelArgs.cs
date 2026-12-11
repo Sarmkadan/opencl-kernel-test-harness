@@ -21,8 +21,9 @@ public sealed class KernelArgs
     public T[] Buffer<T>(int index) where T : unmanaged
     {
         CheckIndex(index);
-        return _values[index] as T[]
-            ?? throw new InvalidOperationException(
+        return _values[index] is T[] array && array.GetType() == typeof(T[])
+            ? array
+            : throw new InvalidOperationException(
                 $"Argument {index} is a {Describe(_args[index])}, not a buffer of {typeof(T).Name}.");
     }
 

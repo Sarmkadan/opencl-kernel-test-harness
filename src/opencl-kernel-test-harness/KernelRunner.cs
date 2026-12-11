@@ -94,6 +94,6 @@ public sealed class KernelRunResult
             throw new KeyNotFoundException($"Argument {index} is not an output buffer.");
         }
 
-        return array as T[] ?? throw new InvalidCastException($"Argument {index} holds {array.GetType().GetElementType()?.Name}, not {typeof(T).Name}.");
+        return array is T[] typed && typed.GetType() == typeof(T[]) ? typed : throw new InvalidCastException($"Argument {index} holds {array.GetType().GetElementType()?.Name}, not {typeof(T).Name}.");
     }
 }
