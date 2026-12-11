@@ -29,6 +29,9 @@ public enum DiagnosticSeverity
 /// <param name="SourceLine">The text of the referenced source line, when available.</param>
 public sealed record CompileDiagnostic(DiagnosticSeverity Severity, int Line, int Column, string Message, string? SourceLine)
 {
+    private const int MaxEchoedWidth = 160;
+    private const int EchoContextBefore = 80;
+
     /// <summary>Formats the diagnostic MSBuild-style with a caret under the column.</summary>
     public string Format(string sourceName)
     {
@@ -38,14 +41,49 @@ public sealed record CompileDiagnostic(DiagnosticSeverity Severity, int Line, in
         sb.Append(Line > 0 ? string.Create(inv, $"{sourceName}({Line},{Column}): {sev}: {Message}") : $"{sourceName}: {sev}: {Message}");
         if (SourceLine is not null)
         {
-            sb.Append('\n').Append("    ").Append(SourceLine);
-            if (Column > 0)
+            var (shown, caretAt) = WindowSourceLine(SourceLine);
+            sb.Append('\n').Append("    ").Append(shown);
+            if (caretAt >= 0)
             {
-                sb.Append('\n').Append("    ").Append(new string(' ', Math.Min(Column - 1, SourceLine.Length))).Append('^');
+                sb.Append('\n').Append("    ").Append(CaretPadding(shown, caretAt)).Append('^');
             }
         }
 
         return sb.ToString();
+    }
+
+    // Returns the text to echo and the index in it under which the caret goes (-1 for no caret).
+    // Long lines are cut to a window around the column, with "..." marking each cut end.
+    private (string Text, int CaretIndex) WindowSourceLine(string line)
+    {
+        if (line.Length <= MaxEchoedWidth)
+        {
+            return (line, Column > 0 ? Math.Min(Column - 1, line.Length) : -1);
+        }
+
+        if (Column <= 0)
+        {
+            return (line[..MaxEchoedWidth] + "...", -1);
+        }
+
+        var column = Math.Min(Column - 1, line.Length);
+        var start = Math.Clamp(column - EchoContextBefore, 0, line.Length - MaxEchoedWidth);
+        var end = start + MaxEchoedWidth;
+        var prefix = start > 0 ? "..." : string.Empty;
+        var suffix = end < line.Length ? "..." : string.Empty;
+        return (prefix + line[start..end] + suffix, prefix.Length + column - start);
+    }
+
+    // Tabs are kept so the terminal aligns the caret whatever its tab width; every other character becomes a space.
+    private static string CaretPadding(string shown, int caretAt)
+    {
+        var pad = new char[caretAt];
+        for (var i = 0; i < caretAt; i++)
+        {
+            pad[i] = shown[i] == '\t' ? '\t' : ' ';
+        }
+
+        return new string(pad);
     }
 }
 
