@@ -121,4 +121,60 @@ public class ReferenceRunnerTests
         using var runner = new ReferenceRunner((_, _) => throw new OperationCanceledException());
         Assert.Throws<OperationCanceledException>(() => runner.Run(spec, NDRange.Of(4)));
     }
+
+    [Fact]
+    public void WritingToReadOnlyBuffer_Throws()
+    {
+        using var runner = new ReferenceRunner((_, args) => args.Buffer<float>(0)[0] = 9);
+        var data = new float[] { 1f, 2f };
+
+        var unnamed = new KernelSpec("kernel void k() {}", "k", [BufferArg.In(data), BufferArg.Out<float>(2)]);
+        var ex = Assert.Throws<InvalidOperationException>(() => runner.Run(unnamed, NDRange.Of(2)));
+        Assert.Contains("read-only buffer arg0", ex.Message);
+
+        var named = new KernelSpec("kernel void k() {}", "k", [BufferArg.In(data, "x"), BufferArg.Out<float>(2)]);
+        ex = Assert.Throws<InvalidOperationException>(() => runner.Run(named, NDRange.Of(2)));
+        Assert.Contains("read-only buffer x", ex.Message);
+    }
+
+    [Fact]
+    public void ReadingReadOnlyBuffer_DoesNotThrow()
+    {
+        var input = new float[] { 1f, 2f, 3f, 4f };
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.In(input), BufferArg.Out<float>(4)]);
+        using var runner = new ReferenceRunner((item, args) => args.Buffer<float>(1)[item.X] = args.Buffer<float>(0)[item.X] * 2);
+
+        var result = runner.Run(spec, NDRange.Of(4));
+
+        Assert.Equal(input.Select(v => v * 2), result.Buffer<float>(1));
+    }
+
+    [Fact]
+    public void NaNInput_IsNotFlaggedAsModified()
+    {
+        var input = new[] { float.NaN, -0f, 1f };
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.In(input), BufferArg.Out<float>(3)]);
+        using var runner = new ReferenceRunner((item, args) => args.Buffer<float>(1)[item.X] = args.Buffer<float>(0)[item.X]);
+
+        var result = runner.Run(spec, NDRange.Of(3));
+
+        Assert.True(float.IsNaN(result.Buffer<float>(1)[0]));
+    }
+
+    [Fact]
+    public void WritingToReadOnlyBuffer_ThroughBuilder_FailsOnReferenceRunner()
+    {
+        const string source = "__kernel void k(__global const float* x, __global float* y) { y[get_global_id(0)] = x[get_global_id(0)]; }";
+        var data = new float[] { 1f, 2f };
+        KernelArg[] args = [BufferArg.In(data, "x"), BufferArg.Out<float>(2, "y")];
+        // The reference runs first and throws, so this stand-in device runner is never executed.
+        using var standIn = new ReferenceRunner((item, a) => a.Buffer<float>(1)[item.X] = a.Buffer<float>(0)[item.X]);
+
+        var ex = Assert.Throws<KernelTestFailedException>(() =>
+            KernelTest.For(source).WithArgs(args).Range(2).On(standIn)
+                .ShouldMatch((_, a) => a.Buffer<float>(0)[0] = 9));
+
+        Assert.Contains("reference runner", ex.Message);
+        Assert.DoesNotContain("device runner", ex.Message);
+    }
 }

@@ -29,6 +29,12 @@ public abstract class KernelArg
     /// <summary>Gets a value indicating whether this argument is a buffer that is compared after a run.</summary>
     internal virtual bool IsComparedOutput => false;
 
+    /// <summary>
+    /// Returns <c>false</c> when a read-only buffer's working copy no longer matches its input bitwise. Arguments that
+    /// cannot be written by the kernel always return <c>true</c>.
+    /// </summary>
+    internal virtual bool IsUnchanged(object workingValue) => true;
+
     /// <summary>Creates the per-run value: a fresh array copy for buffers or the boxed value for scalars.</summary>
     internal abstract object CreateWorkingValue();
 
@@ -91,6 +97,11 @@ public sealed class BufferArg<T> : KernelArg where T : unmanaged
     internal override bool IsComparedOutput => IsOutput;
 
     internal override object CreateWorkingValue() => (T[])Data.Clone();
+
+    internal override bool IsUnchanged(object workingValue) =>
+        Access != BufferAccess.ReadOnly
+        || System.Runtime.InteropServices.MemoryMarshal.AsBytes(Data.AsSpan())
+            .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(((T[])workingValue).AsSpan()));
 }
 
 /// <summary>

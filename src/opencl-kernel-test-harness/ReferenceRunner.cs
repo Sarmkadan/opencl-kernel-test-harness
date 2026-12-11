@@ -98,6 +98,7 @@ public sealed class ReferenceRunner : KernelRunner
             }
         }
 
+        VerifyReadOnlyInputs(spec, values);
         return CollectResult(spec, values);
     }
 }

@@ -67,6 +67,21 @@ public abstract class KernelRunner : IDisposable
 
         return new KernelRunResult(Description, outputs);
     }
+
+    /// <summary>Verifies that no read-only buffer was modified by the run; reference runs can write into them by mistake.</summary>
+    /// <exception cref="InvalidOperationException">A buffer declared <see cref="BufferAccess.ReadOnly"/> differs bitwise from its input.</exception>
+    protected static void VerifyReadOnlyInputs(KernelSpec spec, object[] values)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(values);
+        for (var i = 0; i < spec.Args.Count; i++)
+        {
+            if (!spec.Args[i].IsUnchanged(values[i]))
+            {
+                throw new InvalidOperationException($"Kernel wrote to read-only buffer {spec.Args[i].DisplayName(i)} (argument {i}); declare it with BufferArg.InOut if that is intended.");
+            }
+        }
+    }
 }
 
 /// <summary>
