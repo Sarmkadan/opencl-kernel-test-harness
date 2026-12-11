@@ -84,6 +84,7 @@ public sealed class KernelTestBuilder
     public KernelTestBuilder Define(string name, string value = "1")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        KernelSpec.ValidateDefine(name, value);
         _defines[name] = value;
         return this;
     }

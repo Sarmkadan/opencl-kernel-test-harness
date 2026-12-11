@@ -46,11 +46,45 @@ public sealed partial record KernelSpec
         var sb = new StringBuilder();
         foreach (var (name, value) in Defines)
         {
+            try
+            {
+                ValidateDefine(name, value);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new InvalidOperationException($"Invalid define '{name}': {ex.Message}", ex);
+            }
+
             sb.Append("#define ").Append(name).Append(' ').Append(value.ReplaceLineEndings(" ")).Append('\n');
         }
 
         sb.Append(Source);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Rejects a define that cannot be emitted as exactly one prelude line: the name must be a plain identifier or a
+    /// function-like macro head on one line, the value must be non-null, and it must not end in a line splice.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="value"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">The name or value would break the prelude line structure.</exception>
+    internal static void ValidateDefine(string name, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (!DefineName().IsMatch(name))
+        {
+            throw new ArgumentException(
+                $"Define name '{name}' must be an identifier, optionally with a parameter list such as SQR(x), and must not contain line breaks.",
+                nameof(name));
+        }
+
+        ArgumentNullException.ThrowIfNull(value);
+        if (value.TrimEnd().EndsWith('\\'))
+        {
+            throw new ArgumentException(
+                $"Value of define '{name}' ends with a backslash, which would splice the next source line into the macro.",
+                nameof(value));
+        }
     }
 
     /// <summary>
@@ -77,4 +111,7 @@ public sealed partial record KernelSpec
 
     [GeneratedRegex(@"/\*.*?\*/|//[^\n]*", RegexOptions.Singleline)]
     private static partial Regex Comments();
+
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*(\([A-Za-z0-9_, \t.]*\))?\z")]
+    private static partial Regex DefineName();
 }
