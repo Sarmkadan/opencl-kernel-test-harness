@@ -7,6 +7,9 @@ public sealed record NDRange
 {
     private NDRange(long[] global, long[]? local)
     {
+        global = (long[])global.Clone();
+        local = (long[]?)local?.Clone();
+
         if (global.Length is < 1 or > 3)
         {
             throw new ArgumentException("An NDRange must have between 1 and 3 dimensions.", nameof(global));
@@ -37,8 +40,27 @@ public sealed record NDRange
             }
         }
 
-        Global = global;
-        Local = local;
+        TotalWorkItems = CheckedProduct(global);
+        Global = Array.AsReadOnly(global);
+        Local = local is null ? null : Array.AsReadOnly(local);
+    }
+
+    private static long CheckedProduct(long[] sizes)
+    {
+        long total = 1;
+        try
+        {
+            foreach (var size in sizes)
+            {
+                total = checked(total * size);
+            }
+        }
+        catch (OverflowException)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sizes), "total work-item count exceeds Int64");
+        }
+
+        return total;
     }
 
     /// <summary>Gets the global sizes per dimension.</summary>
@@ -50,8 +72,47 @@ public sealed record NDRange
     /// <summary>Gets the number of dimensions.</summary>
     public int Dimensions => Global.Count;
 
-    /// <summary>Gets the total number of work-items.</summary>
-    public long TotalWorkItems => Global.Aggregate(1L, (a, b) => a * b);
+    /// <summary>
+    /// Gets the total number of work-items. The product is computed once at construction; ranges whose
+    /// product exceeds <see cref="long.MaxValue"/> are rejected.
+    /// </summary>
+    public long TotalWorkItems { get; }
+
+    /// <summary>
+    /// Determines whether the other range has the same global sizes and the same local sizes. A missing local
+    /// size equals only another missing local size, so <c>Of(8)</c> differs from <c>Of(8).WithLocal(1)</c>.
+    /// </summary>
+    public bool Equals(NDRange? other) =>
+        other is not null
+        && Global.SequenceEqual(other.Global)
+        && (Local is null ? other.Local is null : other.Local is not null && Local.SequenceEqual(other.Local));
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (var g in Global)
+        {
+            hash.Add(g);
+        }
+
+        if (Local is not null)
+        {
+            foreach (var l in Local)
+            {
+                hash.Add(l);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+
+    /// <inheritdoc />
+    public override string ToString()
+    {
+        var global = string.Join("x", Global);
+        return Local is null ? global : $"{global} (local {string.Join("x", Local)})";
+    }
 
     /// <summary>Creates a 1D range.</summary>
     public static NDRange Of(long x) => new([x], null);
