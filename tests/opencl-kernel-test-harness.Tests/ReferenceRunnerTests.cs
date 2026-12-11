@@ -177,4 +177,141 @@ public class ReferenceRunnerTests
         Assert.Contains("reference runner", ex.Message);
         Assert.DoesNotContain("device runner", ex.Message);
     }
+
+    [Fact]
+    public void ThreeDimensionalUnevenRange_VisitsEveryPointExactlyOnce()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(1)]);
+        var visited = new List<(long X, long Y, long Z)>();
+        using var runner = new ReferenceRunner((item, _) =>
+            visited.Add((item.GlobalId(0), item.GlobalId(1), item.GlobalId(2))));
+
+        runner.Run(spec, NDRange.Of(3, 5, 7));
+
+        Assert.Equal(105, visited.Count);
+        Assert.Equal(105, visited.Distinct().Count());
+        Assert.All(visited, p => Assert.True(p.X is >= 0 and < 3 && p.Y is >= 0 and < 5 && p.Z is >= 0 and < 7));
+    }
+
+    [Fact]
+    public void ThreeDimensionalRange_LinearIdIsRowMajor()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(1)]);
+        var visits = new List<(long LinearId, long Expected)>();
+        using var runner = new ReferenceRunner((item, _) =>
+            visits.Add((item.LinearId, item.GlobalId(0) + (3 * item.GlobalId(1)) + (15 * item.GlobalId(2)))));
+
+        runner.Run(spec, NDRange.Of(3, 5, 7));
+
+        Assert.Equal(Enumerable.Range(0, 105).Select(i => (long)i), visits.Select(v => v.LinearId));
+        Assert.All(visits, v => Assert.Equal(v.Expected, v.LinearId));
+    }
+
+    [Fact]
+    public void OneDimensionalRange_ReportsDefaultsForMissingDimensions()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(1)]);
+        var last = default(WorkItem);
+        using var runner = new ReferenceRunner((item, _) => last = item);
+
+        runner.Run(spec, NDRange.Of(4).WithLocal(2));
+
+        Assert.Equal(1, last.WorkDim);
+        Assert.Equal(3, last.GlobalId(0));
+        Assert.Equal(1, last.LocalId(0));
+        Assert.Equal(1, last.GroupId(0));
+        foreach (var dim in new[] { 1, 2, 3 })
+        {
+            Assert.Equal(0, last.GlobalId(dim));
+            Assert.Equal(0, last.LocalId(dim));
+            Assert.Equal(0, last.GroupId(dim));
+            Assert.Equal(1, last.GlobalSize(dim));
+            Assert.Equal(1, last.LocalSize(dim));
+            Assert.Equal(1, last.NumGroups(dim));
+        }
+    }
+
+    [Fact]
+    public void TwoDimensionalRange_ReportsDefaultsForThirdDimension()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(1)]);
+        var last = default(WorkItem);
+        using var runner = new ReferenceRunner((item, _) => last = item);
+
+        runner.Run(spec, NDRange.Of(4, 3).WithLocal(2, 3));
+
+        Assert.Equal(2, last.WorkDim);
+        Assert.Equal(3, last.GlobalId(0));
+        Assert.Equal(2, last.GlobalId(1));
+        Assert.Equal(0, last.GlobalId(2));
+        Assert.Equal(0, last.LocalId(2));
+        Assert.Equal(0, last.GroupId(2));
+        Assert.Equal(1, last.GlobalSize(2));
+        Assert.Equal(1, last.LocalSize(2));
+        Assert.Equal(1, last.NumGroups(2));
+    }
+
+    [Fact]
+    public void GlobalIdAboveInt32Max_MakesXOverflow_AndRunStopsAtThatItem()
+    {
+        var spec = new KernelSpec("kernel void k() {}", "k", [BufferArg.Out<int>(1)]);
+        long calls = 0;
+        using var runner = new ReferenceRunner((item, args) =>
+        {
+            calls++;
+            args.Buffer<int>(0)[0] = item.X;
+        });
+
+        var ex = Assert.Throws<ReferenceKernelException>(() => runner.Run(spec, NDRange.Of(int.MaxValue + 2L)));
+
+        Assert.Equal(int.MaxValue + 1L, ex.LinearId);
+        Assert.Equal(int.MaxValue + 1L, ex.X);
+        Assert.IsType<OverflowException>(ex.InnerException);
+        Assert.Equal(int.MaxValue + 2L, calls);
+    }
+
+    [SkippableFact]
+    public void ThreeDimensionalIds_MatchReference_OnDevice()
+    {
+        Skip.IfNot(OpenClEnvironment.IsAvailable, OpenClEnvironment.UnavailableReason);
+        using var device = OpenClRunner.Create();
+        const string src = """
+            __kernel void ids(__global int* o)
+            {
+                size_t i = get_global_id(0) + get_global_size(0) * (get_global_id(1) + get_global_size(1) * get_global_id(2));
+                __global int* p = o + i * 9;
+                p[0] = get_global_id(0);
+                p[1] = get_global_id(1);
+                p[2] = get_global_id(2);
+                p[3] = get_local_id(0);
+                p[4] = get_local_id(1);
+                p[5] = get_local_id(2);
+                p[6] = get_group_id(0);
+                p[7] = get_group_id(1);
+                p[8] = get_group_id(2);
+            }
+            """;
+        var range = NDRange.Of(6, 4, 5).WithLocal(3, 2, 5);
+
+        var reports = KernelTest.For(src)
+            .WithArgs(BufferArg.Out<int>((int)range.TotalWorkItems * 9))
+            .Range(range)
+            .On(device)
+            .ShouldMatch((item, args) =>
+            {
+                var o = args.Buffer<int>(0);
+                var p = (int)item.LinearId * 9;
+                o[p] = (int)item.GlobalId(0);
+                o[p + 1] = (int)item.GlobalId(1);
+                o[p + 2] = (int)item.GlobalId(2);
+                o[p + 3] = (int)item.LocalId(0);
+                o[p + 4] = (int)item.LocalId(1);
+                o[p + 5] = (int)item.LocalId(2);
+                o[p + 6] = (int)item.GroupId(0);
+                o[p + 7] = (int)item.GroupId(1);
+                o[p + 8] = (int)item.GroupId(2);
+            });
+
+        Assert.True(reports[0].IsMatch);
+    }
 }
