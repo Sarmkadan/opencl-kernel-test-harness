@@ -1,3 +1,4 @@
+using System.Globalization;
 using OpenClKernelTestHarness;
 
 namespace OpenClKernelTestHarness.Tests;
@@ -247,6 +248,24 @@ public class BufferComparerTests
         actual[10] = 11f;
         var report = BufferComparer.Compare<float>(expected, actual);
         Assert.Contains("[10] expected 10, actual 11", report.Format());
+    }
+
+    [Fact]
+    public void Format_IsCultureInvariant()
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+            var text = BufferComparer.Compare<float>([1f], [2.5f], Tolerance.Abs(0.5)).Format();
+            Assert.Contains("abs<=0.5", text);
+            Assert.Contains("actual 2.5", text);
+            Assert.DoesNotMatch(@"\d,\d", text);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]

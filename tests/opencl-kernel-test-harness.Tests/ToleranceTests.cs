@@ -1,9 +1,51 @@
+using System.Globalization;
 using OpenClKernelTestHarness;
 
 namespace OpenClKernelTestHarness.Tests;
 
 public class ToleranceTests
 {
+    private static void WithCulture(string name, Action action)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo(name);
+            action();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public void ToString_IsCultureInvariant()
+    {
+        WithCulture("de-DE", () =>
+            Assert.Equal("abs<=0.5 or rel<=0.0015 or ulps<=1234567",
+                Tolerance.Abs(0.5).OrRel(0.0015).OrUlps(1234567).ToString()));
+    }
+
+    [Fact]
+    public void ToString_DoesNotRoundConfiguredValue()
+    {
+        Assert.Equal("abs<=1.23456789E-07", Tolerance.Abs(1.23456789e-7).ToString());
+    }
+
+    [Fact]
+    public void ToString_Exact()
+    {
+        Assert.Equal("exact", Tolerance.Exact.ToString());
+    }
+
+    [Fact]
+    public void ToString_ExistingFormatsUnchanged()
+    {
+        Assert.Equal("abs<=1E-06 or ulps<=2", Tolerance.Ulps(2).OrAbs(1e-6).ToString());
+        Assert.Equal("abs<=1E-07 or ulps<=2", Tolerance.Ulps(2).OrAbs(1e-7).ToString());
+    }
+
     [Fact]
     public void Exact_RejectsAnyDifference()
     {

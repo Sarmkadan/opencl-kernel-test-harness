@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace OpenClKernelTestHarness;
 
 /// <summary>
@@ -109,17 +111,17 @@ public sealed record Tolerance
         var parts = new List<string>();
         if (Absolute is { } a)
         {
-            parts.Add($"abs<={a:G6}");
+            parts.Add($"abs<={a.ToString(CultureInfo.InvariantCulture)}");
         }
 
         if (Relative is { } r)
         {
-            parts.Add($"rel<={r:G6}");
+            parts.Add($"rel<={r.ToString(CultureInfo.InvariantCulture)}");
         }
 
         if (MaxUlps is { } u)
         {
-            parts.Add($"ulps<={u}");
+            parts.Add($"ulps<={u.ToString(CultureInfo.InvariantCulture)}");
         }
 
         return parts.Count == 0 ? "exact" : string.Join(" or ", parts);
